@@ -26,6 +26,7 @@ pub(super) struct Select {
     sources: Vec<Source>,
     nested: Vec<Arc<Table>>,
     definitions: bool,
+    sizes: bool,
     projection: Output,
     selection: Option<Term>,
     by: Vec<Term>,
@@ -497,6 +498,7 @@ impl Select {
                 sources,
                 nested: b.known.values().cloned().collect(),
                 definitions: b.definitions,
+                sizes: b.sizes,
                 projection,
                 selection,
                 by,
@@ -635,6 +637,11 @@ impl Session {
                 "atoll_definitions".into(),
                 catalog::definitions(self).await?,
             );
+        }
+        if plan.sizes {
+            settings
+                .relations
+                .insert("atoll_sizes".into(), catalog::sizes(self).await?);
         }
         for table in &plan.nested {
             let mut rows = vec![];

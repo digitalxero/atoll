@@ -42,6 +42,20 @@ async fn typed_plans_optimistic_transactions_and_relational_operators() {
     let mut s = Session::new(db.clone(), Role::Writer, 1, "atoll");
     let mut s2 = Session::new(db.clone(), Role::Writer, 2, "atoll");
     let mut reader = Session::new(db.clone(), Role::Reader, 3, "atoll");
+    let metadata = execute(
+        &mut reader,
+        "SELECT concat_ws('/', 'a', NULL, 'b'), pg_size_pretty(10240),
+                pg_size_pretty(-3145728), current_setting('TimeZone'),
+                current_setting('missing', true),
+                array_to_string(ARRAY['a'] || ARRAY(SELECT 'x.' || v
+                                 FROM pg_catalog.unnest(ARRAY['b','c']) v ORDER BY 1), ',')",
+        &[],
+    )
+    .await
+    .unwrap();
+    let mut expected = data(&["a/b", "10 kB", "-3072 kB", "UTC"]);
+    expected.extend([None, Some("a,x.b,x.c".into())]);
+    assert_eq!(metadata.rows, [expected]);
     // psql 15 includes memberships via a correlated JOIN. Newer clients
     // query the same catalog separately from the role listing.
     let roles = execute(

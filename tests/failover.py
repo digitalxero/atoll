@@ -84,6 +84,15 @@ def check_replication():
         assert group(db, 3, saved["group"])["voters"] == [2, 3]
         assert visible(db, 3, "x")[0]["status"] == secret
         assert visible(db, 1, "x") == []
+        sizes = (
+            "SELECT pg_table_size('orders'), pg_indexes_size('orders'), "
+            "pg_total_relation_size('orders'::regclass), pg_database_size(current_database())"
+        )
+        assert client(db, 1).sql(sizes)["rows"] == [["0", "0", "0", "0"]]
+        allowed = client(db, 2).sql(sizes)["rows"]
+        assert client(db, 3).sql(sizes)["rows"] == allowed
+        data, index, relation, database = map(int, allowed[0])
+        assert data > 0 and index > 0 and data + index == relation == database
         for i in db.ids:
             row = {"customer_id": "open", "id": str(i), "status": "accepted"}
             client(db, i).write("orders", "insert", [row])

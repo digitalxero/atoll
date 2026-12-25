@@ -44,7 +44,29 @@ pub(super) fn schema(name: &str) -> Option<Table> {
             ("description", Text),
         ],
         "pg_am" => &[("oid", Integer), ("amname", Text), ("amtype", Text)],
-        "pg_namespace" => &[("oid", Integer), ("nspname", Text), ("nspowner", Integer)],
+        "pg_namespace" => &[
+            ("oid", Integer),
+            ("nspname", Text),
+            ("nspowner", Integer),
+            ("nspacl", TextArray),
+        ],
+        "pg_tablespace" => &[
+            ("oid", Integer),
+            ("spcname", Text),
+            ("spcowner", Integer),
+            ("spcacl", TextArray),
+            ("spcoptions", TextArray),
+        ],
+        "pg_settings" => &[
+            ("name", Text),
+            ("setting", Text),
+            ("source", Text),
+            ("boot_val", Text),
+            ("reset_val", Text),
+            ("unit", Text),
+            ("pending_restart", Boolean),
+        ],
+
         "pg_class" => &[
             ("oid", Integer),
             ("relname", Text),
@@ -65,6 +87,8 @@ pub(super) fn schema(name: &str) -> Option<Table> {
             ("reloftype", Integer),
             ("relreplident", Text),
             ("relpartbound", Text),
+            ("relacl", TextArray),
+            ("reloptions", TextArray),
         ],
         // Built-in roles are independent. This read-only relation stays
         // empty until role membership is supported.
@@ -100,6 +124,12 @@ pub(super) fn schema(name: &str) -> Option<Table> {
             ("indisreplident", Boolean),
             ("indisready", Boolean),
             ("indkey", SmallintArray),
+            ("indnkeyatts", Smallint),
+            ("indnatts", Smallint),
+            ("indnullsnotdistinct", Boolean),
+            ("indpred", Text),
+            ("indimmediate", Boolean),
+            ("indislive", Boolean),
         ],
         "pg_constraint" => &[
             ("oid", Integer),
@@ -134,6 +164,12 @@ pub(super) fn schema(name: &str) -> Option<Table> {
             ("oid", Integer),
             ("pubname", Text),
             ("puballtables", Boolean),
+            ("pubowner", Integer),
+            ("pubinsert", Boolean),
+            ("pubupdate", Boolean),
+            ("pubdelete", Boolean),
+            ("pubtruncate", Boolean),
+            ("pubviaroot", Boolean),
         ],
         "pg_publication_rel" => &[
             ("oid", Integer),
@@ -173,6 +209,9 @@ pub(super) fn schema(name: &str) -> Option<Table> {
             ("attinhcount", Integer),
             ("attislocal", Boolean),
             ("attlen", Smallint),
+            ("attacl", TextArray),
+            ("attoptions", TextArray),
+            ("attfdwoptions", TextArray),
         ],
         "pg_type" => &[
             ("oid", Integer),
@@ -187,6 +226,9 @@ pub(super) fn schema(name: &str) -> Option<Table> {
             ("typnotnull", Boolean),
             ("typtypmod", Integer),
             ("typlen", Smallint),
+            ("typarray", Integer),
+            ("typowner", Integer),
+            ("typacl", TextArray),
         ],
         "pg_attrdef" => &[
             ("oid", Integer),
@@ -208,6 +250,7 @@ pub(super) fn schema(name: &str) -> Option<Table> {
             ("daticurules", Text),
             ("datacl", TextArray),
             ("datlocale", Text),
+            ("dattablespace", Integer),
         ],
         _ => return None,
     };
@@ -243,13 +286,18 @@ fn key_columns(t: &Table) -> Result<Cell> {
     let positions = t
         .primary_key
         .iter()
-        .map(|n| t.index(n).map(|i| i + 1))
+        .map(|n| t.index(n).map(|i| (i + 1).to_string()))
         .collect::<Result<Vec<_>>>()?;
     Ok(Some(
         serde_json::to_string(&positions).map_err(|_| Fault::internal())?,
     ))
 }
 pub(super) fn format_type(oid: u32) -> Option<&'static str> {
+    match oid {
+        1005 => return Some("smallint[]"),
+        1009 => return Some("text[]"),
+        _ => {}
+    }
     [
         Text,
         Smallint,
@@ -290,6 +338,52 @@ fn datatype(kind: Kind) -> (&'static str, &'static str) {
         SmallintArray => ("ARRAY", "_int2"),
     }
 }
+/// Atoll groups share a database file. Report the committed logical bytes
+/// for rows and encoded keys, excluding Raft, checkpoints and spare pages.
+pub(super) async fn sizes(session: &Session) -> Result<Vec<Arc<Row>>> {
+    let mut sizes = session.db.relation_sizes().await?;
+    let mut result = Vec::new();
+    let mut total = 0;
+    for (i, name) in session.db.schemas().await?.keys().enumerate() {
+        let (data, key) = sizes.remove(name).unwrap_or_default();
+        total += data + key;
+        for (id, relation, rows, indices) in [
+            (16385 + i, name.clone(), data, key),
+            (1000000 + i, format!("{name}_pkey"), key, 0),
+        ] {
+            result.push(Arc::new(vec![
+                Some(id.to_string()),
+                Some(relation),
+                Some(rows.to_string()),
+                Some(indices.to_string()),
+                Some((rows + indices).to_string()),
+            ]));
+        }
+    }
+    result.push(Arc::new(vec![
+        Some("16384".into()),
+        Some(session.database.clone()),
+        Some(total.to_string()),
+    ]));
+    Ok(result)
+}
+
+pub(super) fn pretty(bytes: i64) -> String {
+    let amount = bytes.unsigned_abs();
+    if amount < 10240 {
+        return format!("{bytes} bytes");
+    }
+    let mut unit = 1024_u64;
+    for suffix in ["kB", "MB", "GB", "TB", "PB"] {
+        if amount < unit * 10240 - unit / 2 || suffix == "PB" {
+            let rounded = (amount + unit / 2) / unit;
+            return format!("{}{rounded} {suffix}", if bytes < 0 { "-" } else { "" });
+        }
+        unit *= 1024;
+    }
+    unreachable!()
+}
+
 pub(super) async fn definitions(session: &Session) -> Result<Vec<Arc<Row>>> {
     rows(
         session,
@@ -377,6 +471,13 @@ pub(super) async fn rows(session: &Session, table: &Table) -> Result<Vec<Arc<Row
                 s("false"),
                 s("-1"),
                 Some(length(kind)),
+                s(match kind {
+                    Text => "1009",
+                    Smallint => "1005",
+                    _ => "0",
+                }),
+                s("10"),
+                None,
             ]));
         }
     }
@@ -384,7 +485,43 @@ pub(super) async fn rows(session: &Session, table: &Table) -> Result<Vec<Arc<Row
         rows.push(Arc::new(vec![s("7200"), s("atoll_hash"), s("i")]))
     }
     if name == "pg_namespace" {
-        rows.push(Arc::new(vec![s("2200"), s("public"), s("10")]))
+        for (id, schema) in [
+            ("2200", "public"),
+            ("11", "pg_catalog"),
+            ("13207", "information_schema"),
+        ] {
+            rows.push(Arc::new(vec![s(id), s(schema), s("10"), None]));
+        }
+    }
+    if name == "pg_settings" {
+        let boot = defaults();
+        for (key, value) in &session.settings {
+            let initial = boot.get(key).cloned();
+            let source = if initial.as_deref() == Some(value.as_str()) {
+                "default"
+            } else {
+                "session"
+            };
+            let unit = (key == "statement_timeout").then(|| "ms".to_string());
+            rows.push(Arc::new(vec![
+                s(key),
+                s(value),
+                s(source),
+                initial.clone(),
+                initial,
+                unit,
+                s("false"),
+            ]));
+        }
+    }
+    if name == "pg_tablespace" {
+        rows.push(Arc::new(vec![
+            s("1663"),
+            s("pg_default"),
+            s("10"),
+            None,
+            None,
+        ]));
     }
     if name == "pg_database" {
         rows.push(Arc::new(vec![
@@ -401,6 +538,7 @@ pub(super) async fn rows(session: &Session, table: &Table) -> Result<Vec<Arc<Row
             None,
             None,
             None,
+            s("1663"),
         ]))
     }
     for (i, t) in schemas.values().enumerate() {
@@ -452,6 +590,12 @@ pub(super) async fn rows(session: &Session, table: &Table) -> Result<Vec<Arc<Row
                 s("false"),
                 s("true"),
                 key_columns(t)?,
+                Some(t.primary_key.len().to_string()),
+                Some(t.primary_key.len().to_string()),
+                s("false"),
+                None,
+                s("true"),
+                s("true"),
             ])),
             "pg_constraint" => rows.push(Arc::new(vec![
                 Some((2000000 + i).to_string()),
@@ -499,19 +643,23 @@ pub(super) async fn rows(session: &Session, table: &Table) -> Result<Vec<Arc<Row
                         s("0"),
                         s("d"),
                         None,
+                        None,
+                        None,
                     ]));
                 }
             }
             "atoll_definitions" => {
                 let cols = t.primary_key.join(", ");
                 rows.push(Arc::new(vec![Some((16385 + i).to_string()), s(&t.name)]));
-                rows.push(Arc::new(vec![
+                let mut index = vec![
                     Some((1000000 + i).to_string()),
                     Some(format!(
                         "CREATE UNIQUE INDEX {}_pkey ON public.{} USING atoll_hash ({cols})",
                         t.name, t.name
                     )),
-                ]));
+                ];
+                index.extend(t.primary_key.iter().cloned().map(Some));
+                rows.push(Arc::new(index));
                 rows.push(Arc::new(vec![
                     Some((2000000 + i).to_string()),
                     Some(format!("PRIMARY KEY ({cols})")),
@@ -522,7 +670,7 @@ pub(super) async fn rows(session: &Session, table: &Table) -> Result<Vec<Arc<Row
                     let rel = Some((16385 + i).to_string());
                     let seq = Some((pos + 1).to_string());
                     if name == "pg_attribute" {
-                        rows.push(Arc::new(vec![
+                        let attribute = vec![
                             rel,
                             seq,
                             s(&c.name),
@@ -540,7 +688,18 @@ pub(super) async fn rows(session: &Session, table: &Table) -> Result<Vec<Arc<Row
                             s("0"),
                             s("true"),
                             Some(length(c.kind)),
-                        ]));
+                            None,
+                            None,
+                            None,
+                        ];
+                        if let Some(part) = t.primary_key.iter().position(|k| k == &c.name) {
+                            let mut column = attribute.clone();
+                            column[0] = Some((1000000 + i).to_string());
+                            column[1] = Some((part + 1).to_string());
+                            column[6] = s("false");
+                            rows.push(Arc::new(column));
+                        }
+                        rows.push(Arc::new(attribute));
                     } else if let Some(v) = &c.default {
                         rows.push(Arc::new(vec![
                             Some((65536 + i * 256 + pos).to_string()),

@@ -471,6 +471,87 @@ fn builtin(name: &str, args: &[Cell], ctx: &Eval<'_>) -> Result<Cell> {
             }
         }
         "current_database" | "current_catalog" => Some(ctx.database.into()),
+        "current_setting" => {
+            let Some(key) = first() else { return Ok(None) };
+            let value = ctx
+                .relations
+                .get("pg_settings")
+                .into_iter()
+                .flatten()
+                .find(|row| row[0].as_ref().is_some_and(|n| n.eq_ignore_ascii_case(key)))
+                .and_then(|row| row[1].clone());
+            if value.is_none() && args.get(1).and_then(|v| v.as_deref()) != Some("true") {
+                return Err(Fault::new("42704", "unrecognized configuration parameter"));
+            }
+            value
+        }
+        "pg_type_is_visible" => first()
+            .and_then(|id| id.parse().ok())
+            .and_then(super::catalog::format_type)
+            .and_then(|_| boolean(true)),
+        "pg_size_pretty" => first()
+            .map(|v| {
+                v.parse::<i64>()
+                    .map(super::catalog::pretty)
+                    .map_err(|_| Fault::invalid("expected byte count"))
+            })
+            .transpose()?,
+        "pg_database_size"
+        | "pg_relation_size"
+        | "pg_table_size"
+        | "pg_total_relation_size"
+        | "pg_indexes_size" => {
+            let Some(id) = first() else { return Ok(None) };
+            let database = name == "pg_database_size";
+            let column = match name {
+                "pg_indexes_size" => 3,
+                "pg_total_relation_size" => 4,
+                _ => 2,
+            };
+            let key = if database {
+                id
+            } else {
+                id.strip_prefix("public.").unwrap_or(id)
+            };
+            ctx.relations
+                .get("atoll_sizes")
+                .into_iter()
+                .flatten()
+                .find(|row| {
+                    (row.len() == 3) == database
+                        && (row[0].as_deref() == Some(key) || row[1].as_deref() == Some(key))
+                })
+                .and_then(|r| r[column].clone())
+        }
+        "has_database_privilege" => match (first(), args[1].as_deref()) {
+            (Some(db), Some(privilege)) => boolean(
+                (db == ctx.database || db == "16384") && privilege.eq_ignore_ascii_case("connect"),
+            ),
+            _ => None,
+        },
+        "pg_has_role" => match (first(), args[1].as_deref()) {
+            (Some(role), Some(p)) => boolean(
+                role == ctx.user
+                    && matches!(p.to_ascii_lowercase().as_str(), "member" | "usage" | "set"),
+            ),
+            _ => None,
+        },
+        "concat_ws" => first().map(|sep| {
+            args[1..]
+                .iter()
+                .flatten()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(sep)
+        }),
+        "array_cat" => {
+            let (Some(a), Some(b)) = (first(), args[1].as_deref()) else {
+                return Ok(args[0].clone().or_else(|| args[1].clone()));
+            };
+            let mut values = crate::schema::text_array(a)?;
+            values.extend(crate::schema::text_array(b)?);
+            Some(serde_json::to_string(&values).map_err(|_| Fault::internal())?)
+        }
         "regclass" => match first() {
             None => None,
             Some(s) if s.parse::<u32>().is_ok() => Some(s.to_owned()),
@@ -563,6 +644,14 @@ fn builtin(name: &str, args: &[Cell], ctx: &Eval<'_>) -> Result<Cell> {
                 .and_then(|rows| rows.iter().find(|r| r[0].as_deref() == oid));
             if name == "pg_table_is_visible" {
                 found.and_then(|_| boolean(true))
+            } else if name == "pg_get_indexdef"
+                && args.len() == 3
+                && args[1].as_deref() != Some("0")
+            {
+                args[1]
+                    .as_deref()
+                    .and_then(|v| v.parse::<u16>().ok())
+                    .and_then(|n| found?.get(usize::from(n) + 1)?.clone())
             } else {
                 found.and_then(|row| row[1].clone())
             }
@@ -628,6 +717,7 @@ pub(super) struct Binder {
     pub known: std::collections::BTreeMap<String, Arc<Table>>,
     pub outer: usize,
     pub definitions: bool,
+    pub sizes: bool,
 }
 impl Binder {
     pub fn add(&mut self, t: &Table, alias: &str) {
@@ -868,11 +958,14 @@ impl Binder {
                         let kind = a.kind;
                         (a, b, kind)
                     }
-                    Bin::StringConcat => (
-                        self.bind(left, Some(Text))?,
-                        self.bind(right, Some(Text))?,
-                        Text,
-                    ),
+                    Bin::StringConcat => {
+                        let a = self.bind(left, Some(Text))?;
+                        let b = self.bind(right, Some(Text))?;
+                        if a.kind == b.kind && matches!(a.kind, TextArray | SmallintArray) {
+                            return Ok(Term::new(a.kind, Op::Call("array_cat".into(), vec![a, b])));
+                        }
+                        (a, b, Text)
+                    }
                     Bin::PGRegexMatch
                     | Bin::PGRegexNotMatch
                     | Bin::PGRegexIMatch
@@ -1201,7 +1294,38 @@ impl Binder {
                 | "current_user" | "session_user" | "user",
                 0,
             ) => Text,
-            ("pg_table_is_visible" | "pg_get_userbyid", 1) => {
+            ("current_setting", 1 | 2) => {
+                let table = super::catalog::schema("pg_settings").ok_or_else(Fault::internal)?;
+                self.known.insert(table.name.clone(), Arc::new(table));
+                args.push(self.bind(values[0], Some(Text))?);
+                if let Some(arg) = values.get(1) {
+                    args.push(self.bind(arg, Some(Boolean))?);
+                }
+                Text
+            }
+            ("pg_size_pretty", 1) => {
+                args.push(self.bind(values[0], Some(Bigint))?);
+                Text
+            }
+            (
+                "pg_database_size"
+                | "pg_relation_size"
+                | "pg_table_size"
+                | "pg_total_relation_size"
+                | "pg_indexes_size",
+                1,
+            ) => {
+                self.sizes = true;
+                args.push(self.bind(values[0], Some(Text))?);
+                Bigint
+            }
+            ("has_database_privilege" | "pg_has_role", 2) => {
+                for v in values {
+                    args.push(self.bind(v, Some(Text))?);
+                }
+                Boolean
+            }
+            ("pg_table_is_visible" | "pg_get_userbyid" | "pg_type_is_visible", 1) => {
                 args.push(self.bind(values[0], Some(Integer))?);
                 if name == "pg_get_userbyid" {
                     Text
@@ -1282,7 +1406,7 @@ impl Binder {
                 args.push(v);
                 kind
             }
-            ("concat", 1..) => {
+            ("concat", 1..) | ("concat_ws", 2..) => {
                 for v in values {
                     args.push(self.bind(v, None)?);
                 }

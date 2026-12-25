@@ -174,6 +174,23 @@ impl Machine {
             .cloned()
             .ok_or_else(Fault::unknown_table)
     }
+    /// On-demand accounting for SQL metadata. Reuse the capacity calculation
+    /// and separate the primary-key map from its stored rows.
+    pub(super) fn relation_sizes(&self) -> BTreeMap<String, (u64, u64)> {
+        self.tables
+            .iter()
+            .map(|(name, rows)| {
+                let mut data = 0;
+                let mut index = 0;
+                for (key, row) in rows {
+                    data += (row_cost(key, row) - key.len()) as u64;
+                    index += key.len() as u64;
+                }
+                (name.clone(), (data, index))
+            })
+            .collect()
+    }
+
     pub fn count(&self) -> usize {
         self.tables.values().map(HashMap::len).sum()
     }

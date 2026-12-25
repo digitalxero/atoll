@@ -181,6 +181,25 @@ impl Database {
         schemas.extend(self.layout.schemas.clone());
         Ok(schemas)
     }
+    /// Account for committed data only on the groups this peer can serve.
+    pub(crate) async fn relation_sizes(&self) -> Result<BTreeMap<String, (u64, u64)>> {
+        let parts = try_join_all(
+            self.groups
+                .values()
+                .map(|group| group.read(|m| Ok(m.relation_sizes()))),
+        )
+        .await?;
+        let mut sizes = BTreeMap::new();
+        for part in parts {
+            for (table, (rows, keys)) in part {
+                let (data, index) = sizes.entry(table).or_insert((0, 0));
+                *data += rows;
+                *index += keys;
+            }
+        }
+        Ok(sizes)
+    }
+
     pub fn hosted(&self, name: &str) -> Vec<GroupId> {
         self.layout
             .for_table(name)

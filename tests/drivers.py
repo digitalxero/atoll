@@ -40,7 +40,14 @@ def psql():
     assert tables.returncode == 0 and "orders" in tables.stdout, tables.stderr
     for command, expected in [
         (r"\d orders", "orders_pkey"),
+        (r"\d+ orders", "customer_id"),
+        (r"\d+ orders_pkey", "customer_id|text|yes|customer_id"),
+        (r"\dt+", "0 bytes"),
+        (r"\di+", "orders_pkey"),
+        (r"\dn+", "public"),
+        (r"\dp orders", "orders"),
         (r"\l", "atoll"),
+        (r"\l+", "pg_default"),
         (r"\du", "reader"),
         (r"\du+", "atoll"),
     ]:
@@ -52,7 +59,13 @@ def psql():
         )
     simple = run("TABLE orders LIMIT 0")
     assert simple.returncode == 0, simple.stderr
-    print("psql verified TLS, SCRAM-PLUS, rejection cases, relation listing and TABLE")
+    config = run(
+        "SET application_name = 'atoll-test'; SELECT current_setting('application_name')"
+    )
+    assert config.returncode == 0 and "atoll-test" in config.stdout, config.stderr
+    print(
+        "psql verified TLS, SCRAM-PLUS, rejection cases, roles, settings, verbose catalogs and TABLE"
+    )
 
 
 def psycopg_checks():
@@ -68,7 +81,9 @@ def psycopg_checks():
             ) as conn:
                 assert conn.pgconn.full_protocol_version == negotiated
                 assert conn.execute("SELECT 42").fetchone() == (42,)
-    print("libpq negotiated 3.0 and 3.2 with direct TLS and SSLRequest using SCRAM-PLUS")
+    print(
+        "libpq negotiated 3.0 and 3.2 with direct TLS and SSLRequest using SCRAM-PLUS"
+    )
     with psycopg.connect("", autocommit=True, connect_timeout=5) as con:
         con.execute("DROP TABLE IF EXISTS pgclient")
         con.execute("""CREATE TABLE pgclient (

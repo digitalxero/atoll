@@ -40,9 +40,15 @@ SQL-created tables use the unrestricted group. To keep rows off specific clouds,
 | Function calls | [FunctionCall and FunctionCallResponse](https://www.postgresql.org/docs/current/protocol-message-formats.html) for [selected scalar functions](../crates/atoll/src/postgres/fastpath.rs), including integer arithmetic, strings and session information. Unknown OIDs return `42883`. |
 | Bulk data | `COPY FROM STDIN` and `COPY TO STDOUT` in text, CSV and binary formats within request limits |
 | Notifications | `LISTEN`, `UNLISTEN` and `NOTIFY` on one peer. Delivery follows commit. Use [native subscriptions](./clients.md) for replicated data changes and replay. |
-| Discovery | Selected `pg_catalog` and information schema views, driver metadata, psql `\dt`, `\d orders`, `\l` and `\du` |
+| Discovery | Selected `pg_catalog` and information schema views, driver metadata, psql `\dt+`, `\di+`, `\d+ orders`, `\dp orders`, `\dn+`, `\l+` and `\du+` |
 
 The compatibility version reported at startup is `16.0 (Atoll …)`. It is a client compatibility hint. There is no PostgreSQL WAL interface, replication slot, physical backup protocol, extension loader or unrestricted access to PostgreSQL system functions. Large objects and arbitrary server settings are outside preview coverage.
+
+## Read the catalogs
+
+The preview has two independent PostgreSQL roles. The role membership catalog is empty. The role and placement checks apply even when `\dp` shows no PostgreSQL grants. `pg_settings` and `current_setting` expose supported session parameters.
+
+Size functions report **logical bytes on this peer**. `pg_table_size` counts committed rows with encoding overhead, `pg_indexes_size` counts encoded primary keys, and `pg_total_relation_size` adds the two. `pg_database_size` totals the hosted groups. These functions scan local data with quorum reads. They omit logs, spare pages and checkpoints. Shared Raft files prevent a per-table disk allocation figure. Use filesystem metrics for disk provisioning.
 
 ## SQL surface
 

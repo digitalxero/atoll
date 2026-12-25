@@ -27,7 +27,7 @@ pub(super) async fn preload(s: &Session, q: &Query, b: &mut Binder) -> Result<()
         | Expr::InSubquery { subquery: sub, .. } => {
             visit_relations(sub.as_ref(), |n| match name(n) {
                 Ok(n) => {
-                    if n != "generate_series" {
+                    if !matches!(n.as_str(), "generate_series" | "unnest") {
                         names.insert(n);
                     }
                     ControlFlow::Continue(())
@@ -62,6 +62,7 @@ pub(super) struct Nested {
 enum Source {
     Table(String, Join),
     Series(Term, Term),
+    Unnest(Term),
 }
 impl Binder {
     pub fn array_query(&mut self, q: &Query) -> Result<Term> {
@@ -114,35 +115,46 @@ impl Binder {
                 name: n,
                 args: Some(args),
                 alias,
+                with_ordinality: false,
                 ..
             } = &source.relation
-                && name(n)? == "generate_series"
             {
-                let [
-                    FunctionArg::Unnamed(FunctionArgExpr::Expr(start)),
-                    FunctionArg::Unnamed(FunctionArgExpr::Expr(end)),
-                ] = args.args.as_slice()
-                else {
-                    return Err(invalid());
-                };
+                let function = name(n)?;
                 let alias = alias
                     .as_ref()
                     .map(|a| super::ident(&a.name))
-                    .unwrap_or_else(|| "generate_series".into());
+                    .unwrap_or_else(|| function.clone());
                 if !source.joins.is_empty() || !aliases.insert(alias.clone()) {
                     return Err(invalid());
                 }
-                relations.push(Source::Series(
-                    self.bind(start, Some(Kind::Integer))?,
-                    self.bind(end, Some(Kind::Integer))?,
-                ));
-                self.columns.push((
-                    alias.clone(),
-                    super::Field {
-                        name: alias,
-                        kind: Kind::Integer,
-                    },
-                ));
+                let (relation, kind) = match (function.as_str(), args.args.as_slice()) {
+                    (
+                        "generate_series",
+                        [
+                            FunctionArg::Unnamed(FunctionArgExpr::Expr(start)),
+                            FunctionArg::Unnamed(FunctionArgExpr::Expr(end)),
+                        ],
+                    ) => (
+                        Source::Series(
+                            self.bind(start, Some(Kind::Integer))?,
+                            self.bind(end, Some(Kind::Integer))?,
+                        ),
+                        Kind::Integer,
+                    ),
+                    ("unnest", [FunctionArg::Unnamed(FunctionArgExpr::Expr(input))]) => {
+                        let term = self.bind(input, Some(Kind::TextArray))?;
+                        let kind = match term.kind {
+                            Kind::TextArray => Kind::Text,
+                            Kind::SmallintArray => Kind::Smallint,
+                            _ => return Err(Fault::new("42804", "expected array argument")),
+                        };
+                        (Source::Unnest(term), kind)
+                    }
+                    _ => return Err(invalid()),
+                };
+                relations.push(relation);
+                self.columns
+                    .push((alias.clone(), super::Field { name: alias, kind }));
                 continue;
             }
             let first = std::iter::once((&source.relation, None));
@@ -207,6 +219,18 @@ impl Nested {
             let (rows, join) = match relation {
                 Source::Table(name, join) => {
                     (ctx.relations.get(name).ok_or_else(Fault::internal)?, join)
+                }
+                Source::Unnest(term) => {
+                    let Some(data) = term.eval(ctx, outer, None)? else {
+                        candidates.clear();
+                        break;
+                    };
+                    let values = crate::schema::text_array(&data)?;
+                    if values.len() > 65536 {
+                        return Err(Fault::too_large());
+                    }
+                    series = values.into_iter().map(|v| Arc::new(vec![v])).collect();
+                    (&series, &Join::default())
                 }
                 Source::Series(a, b) => {
                     let value = |t: &Term| {
