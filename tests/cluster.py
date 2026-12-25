@@ -87,11 +87,11 @@ class Cluster:
                 "PGSSLROOTCERT": str(self.home(i)/"ca.pem"),
                 "PGPASSWORD": self.auth(i)["pg_reader_password" if reader else "pg_password"]}
 
-    def start(self, i):
+    def start(self, i, binary=BINARY):
         assert i not in self.processes
         with (self.root / f"{i}.log").open("ab") as log:
             self.processes[i] = subprocess.Popen(
-                [str(BINARY), "--home", str(self.home(i)), "serve"],
+                [str(binary), "--home", str(self.home(i)), "serve"],
                 stdout=log, stderr=subprocess.STDOUT,
                 env={**{k:v for k,v in os.environ.items() if not k.startswith("OTEL_")}, **self.env},
             )

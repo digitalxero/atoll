@@ -337,7 +337,7 @@ impl Replica {
         for entry in entries {
             ensure!(
                 entry.index == self.applied + 1
-                    && entry.get_entry_type() == EntryType::EntryNormal
+                    && entry.entry_type.enum_value() == Ok(EntryType::EntryNormal)
                     && entry.index <= self.raw.store().commit(),
                 "invalid committed entry"
             );
@@ -398,7 +398,7 @@ impl Replica {
     }
     fn dispatch(&mut self, transport: &Transport, messages: Vec<Message>) {
         for msg in messages {
-            let (peer, snapshot) = (msg.to, msg.get_msg_type() == MessageType::MsgSnapshot);
+            let (peer, snapshot) = (msg.to, msg.msg_type() == MessageType::MsgSnapshot);
             if !transport.send(self.group.id, msg) {
                 self.link(peer, snapshot, false);
             }

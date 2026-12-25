@@ -151,7 +151,7 @@ async fn send_frame(stream: &mut TlsStream<TcpStream>, frame: &Frame) -> Result<
     let mut header = [0u8; 13];
     header[..8].copy_from_slice(&frame.group.to_be_bytes());
     header[8..12].copy_from_slice(&(payload.len() as u32).to_be_bytes());
-    let snapshot = frame.message.get_msg_type() == MessageType::MsgSnapshot;
+    let snapshot = frame.message.msg_type() == MessageType::MsgSnapshot;
     header[12] = u8::from(snapshot);
     stream.write_all(&header).await?;
     stream.write_all(&payload).await?;
@@ -175,7 +175,7 @@ async fn sender(
             _=stop.changed()=>break,
             next=rx.recv()=>match next{None=>break,Some(f)=>f}
         };
-        let snapshot = frame.message.get_msg_type() == MessageType::MsgSnapshot;
+        let snapshot = frame.message.msg_type() == MessageType::MsgSnapshot;
         let transmit = async {
             if stream.is_none() {
                 stream = Some(timeout(CONNECT, connect(&node, &peer, &connector)).await??);
@@ -198,7 +198,7 @@ async fn sender(
             // from durable offsets. Never retry a stale control message indefinitely.
             let mut dropped = BTreeMap::new();
             while let Ok(stale) = rx.try_recv() {
-                let snap = stale.message.get_msg_type() == MessageType::MsgSnapshot;
+                let snap = stale.message.msg_type() == MessageType::MsgSnapshot;
                 *dropped.entry(stale.group).or_insert(false) |= snap;
             }
             for (group, snapshot) in dropped {
@@ -255,17 +255,17 @@ fn validate(m: &Message, from: u64, to: u64, snapshot: bool) -> Result<()> {
         "unexpected sender or destination"
     );
     ensure!(
-        snapshot == (m.get_msg_type() == MsgSnapshot) && snapshot == m.has_snapshot(),
+        snapshot == (m.msg_type() == MsgSnapshot) && snapshot == m.has_snapshot(),
         "unexpected snapshot"
     );
-    match m.get_msg_type() {
+    match m.msg_type() {
         MsgHup | MsgBeat | MsgUnreachable | MsgSnapStatus | MsgCheckQuorum => {
             bail!("local-only Raft message")
         }
         MsgPropose | MsgAppend => {
             for entry in &m.entries {
                 ensure!(
-                    entry.get_entry_type() == raft::eraftpb::EntryType::EntryNormal
+                    entry.entry_type.enum_value() == Ok(raft::eraftpb::EntryType::EntryNormal)
                         && entry.data.len() <= MAX_COMMAND
                         && entry.context.len() <= 32,
                     "invalid entry"

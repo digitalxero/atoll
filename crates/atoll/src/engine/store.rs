@@ -38,13 +38,13 @@ fn unseal(data: &[u8]) -> Result<&[u8]> {
     Ok(&data[32..])
 }
 fn size(entry: &Entry) -> u64 {
-    u64::from(entry.compute_size())
+    entry.compute_size()
 }
 fn check_entry(entry: &Entry, expected: u64) -> Result<()> {
     ensure!(
         entry.index == expected
             && entry.term > 0
-            && entry.get_entry_type() == EntryType::EntryNormal,
+            && entry.entry_type.enum_value() == Ok(EntryType::EntryNormal),
         "unexpected log entry at {expected}"
     );
     Ok(())
@@ -155,8 +155,8 @@ impl Store {
         } else {
             Snapshot::default()
         };
-        let mut index = checkpoint.get_metadata().index;
-        let mut term = checkpoint.get_metadata().term;
+        let mut index = checkpoint.metadata().index;
+        let mut term = checkpoint.metadata().term;
         ensure!(index <= state.hard_state.commit, "uncommitted checkpoint");
         let mut log = VecDeque::new();
         let mut bytes = 0;
@@ -187,19 +187,19 @@ impl Store {
         })
     }
     pub fn index(&self) -> u64 {
-        self.checkpoint.get_metadata().index
+        self.checkpoint.metadata().index
     }
     pub fn commit(&self) -> u64 {
         self.state.hard_state.commit
     }
     pub fn decode(&self, snap: &Snapshot, layout: &Layout, group: u64) -> Result<Machine> {
-        let meta = snap.get_metadata();
+        let meta = snap.metadata();
         if meta.index == 0 {
             ensure!(snap.data.is_empty(), "invalid genesis");
             return Ok(Machine::default());
         }
         ensure!(
-            meta.term != 0 && meta.get_conf_state() == &self.state.conf_state,
+            meta.term != 0 && meta.conf_state() == &self.state.conf_state,
             "checkpoint has different voters"
         );
         let bytes = unseal(&snap.data)?;
@@ -226,7 +226,7 @@ impl Store {
         entries: &[Entry],
         snapshot: &Snapshot,
     ) -> Result<()> {
-        let replace = snapshot.get_metadata().index > 0;
+        let replace = snapshot.metadata().index > 0;
         if hs.is_none() && entries.is_empty() && !replace {
             return Ok(());
         }
@@ -238,11 +238,11 @@ impl Store {
         );
         let mut end = self.last_index()?;
         if replace {
-            end = snapshot.get_metadata().index;
+            end = snapshot.metadata().index;
             ensure!(
                 end >= old.commit
                     && end > self.index()
-                    && snapshot.get_metadata().get_conf_state() == &self.state.conf_state,
+                    && snapshot.metadata().conf_state() == &self.state.conf_state,
                 "stale or mismatched snapshot"
             );
         }
@@ -260,7 +260,7 @@ impl Store {
             end = first.index + entries.len() as u64 - 1;
         }
         ensure!(
-            next.commit <= end && (!replace || next.commit >= snapshot.get_metadata().index),
+            next.commit <= end && (!replace || next.commit >= snapshot.metadata().index),
             "commit outside log"
         );
         let w = self.db.begin_write()?;
@@ -359,7 +359,7 @@ impl Storage for Store {
     }
     fn term(&self, index: u64) -> raft::Result<u64> {
         if index == self.index() {
-            return Ok(self.checkpoint.get_metadata().term);
+            return Ok(self.checkpoint.metadata().term);
         }
         if index < self.index() {
             return Err(StorageError::Compacted.into());
@@ -455,7 +455,7 @@ mod tests {
         s.compact(1, &Machine::default()).unwrap();
         assert!(s.snapshot(1, 2).is_err());
         assert!(s.snapshot(2, 1).is_err());
-        assert_eq!(s.snapshot(1, 1).unwrap().get_metadata().term, 1);
+        assert_eq!(s.snapshot(1, 1).unwrap().metadata().term, 1);
         assert!(open_all(&node, &layout).is_err());
         drop(s);
         let (_, s, image) = open_all(&node, &layout).unwrap().pop().unwrap();
