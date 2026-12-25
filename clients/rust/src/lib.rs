@@ -225,6 +225,14 @@ impl Client {
         )
         .await
     }
+    /// Export only selected local groups to the peer's private backup directory.
+    pub async fn backup(&self, groups: &[u64]) -> Result<Value> {
+        self.send(
+            self.request(reqwest::Method::POST, "/v1/admin/backup")
+                .json(&json!({"groups":groups})),
+        )
+        .await
+    }
     pub async fn checkpoint(&self) -> Result<Value> {
         self.send(self.request(reqwest::Method::POST, "/v1/admin/checkpoint"))
             .await

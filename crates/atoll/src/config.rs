@@ -542,6 +542,8 @@ pub struct Node {
     pub topology: Topology,
     pub access: Access,
     pub pins: BTreeMap<String, String>,
+    #[serde(default)]
+    pub restore: BTreeMap<String, String>,
     #[serde(default = "default_checkpoint")]
     pub checkpoint_bytes: u64,
     #[serde(default = "default_timeout")]
@@ -593,7 +595,7 @@ impl Node {
         networks.iter().any(|network| network.contains(&addr))
     }
     pub fn fingerprint(&self) -> [u8; 32] {
-        let content = postcard::to_stdvec(&(FORMAT, self.cluster, &self.topology))
+        let content = postcard::to_stdvec(&(FORMAT, self.cluster, &self.topology, &self.restore))
             .expect("serializable topology");
         Sha256::digest(content).into()
     }
@@ -603,7 +605,17 @@ impl Node {
             .is_some_and(|pin| *pin == hash(cert.as_ref()))
     }
     fn validate(&self) -> Result<()> {
-        Layout::build(&self.topology)?;
+        let layout = Layout::build(&self.topology)?;
+        ensure!(
+            self.restore.is_empty()
+                || self.restore.len() == layout.groups.len()
+                    && layout.groups.keys().all(|id| {
+                        self.restore.get(&id.to_string()).is_some_and(|s| {
+                            s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit())
+                        })
+                    }),
+            "invalid recovery plan"
+        );
         ensure!(
             self.peer(self.node).is_some() && !self.cluster.is_nil(),
             "node must belong to the cluster"
@@ -714,7 +726,7 @@ pub fn write_private(path: &Path, content: impl AsRef<[u8]>) -> Result<()> {
     f.sync_all()?;
     Ok(())
 }
-fn make_dir(path: &Path) -> Result<()> {
+pub(crate) fn make_dir(path: &Path) -> Result<()> {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -725,8 +737,16 @@ fn make_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 pub fn provision(dir: &Path, top: Topology, bind: IpAddr) -> Result<()> {
+    provision_with_recovery(dir, top, bind, &[])
+}
+pub fn provision_with_recovery(
+    dir: &Path,
+    top: Topology,
+    bind: IpAddr,
+    manifests: &[PathBuf],
+) -> Result<()> {
     install_tls();
-    Layout::build(&top)?;
+    let restore = crate::engine::backup::recovery_plan(&top, manifests)?;
     if !dir.exists() {
         make_dir(dir)?;
     }
@@ -789,6 +809,7 @@ pub fn provision(dir: &Path, top: Topology, bind: IpAddr) -> Result<()> {
             topology: top.clone(),
             access: Access::new(&credentials)?,
             pins: pins.clone(),
+            restore: restore.clone(),
             checkpoint_bytes: default_checkpoint(),
             request_timeout_ms: default_timeout(),
             max_connections: default_connections(),

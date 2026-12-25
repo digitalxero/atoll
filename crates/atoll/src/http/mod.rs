@@ -36,6 +36,7 @@ use uuid::Uuid;
 struct App {
     db: Arc<Database>,
     stats: Arc<Telemetry>,
+    backup: Arc<Semaphore>,
     readiness: watch::Receiver<bool>,
     work: Arc<Semaphore>,
 }
@@ -112,6 +113,7 @@ fn router(app: App) -> Router {
         .route("/v1/write", post(write))
         .route("/v1/transaction", post(transaction))
         .route("/v1/changes/{table}", get(feed::changes))
+        .route("/v1/admin/backup", post(backup))
         .route("/v1/admin/checkpoint", post(checkpoint))
         .route("/v1/admin/transfer", post(transfer))
         .route_layer(middleware::from_fn_with_state(app.clone(), authorize))
@@ -151,6 +153,21 @@ async fn tables(State(app): State<App>) -> Result<Json<Value>> {
         .map(|t| json!({"schema":t,"local_groups":app.db.hosted(&t.name)}))
         .collect::<Vec<_>>();
     Ok(Json(json!({"tables":tables})))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Backup {
+    #[serde(default)]
+    groups: Vec<u64>,
+}
+async fn backup(
+    State(app): State<App>,
+    Json(req): Json<Backup>,
+) -> Result<Json<crate::engine::backup::Manifest>> {
+    let _permit = app.backup.try_acquire().map_err(|_| Fault::overloaded())?;
+    let manifest = app.db.backup(req.groups).await?;
+    tracing::info!(operation="backup",backup=%manifest.backup,"backup completed on local storage");
+    Ok(Json(manifest))
 }
 async fn checkpoint(State(app): State<App>) -> Result<Json<Value>> {
     let indices = app.db.checkpoint().await?;
@@ -329,6 +346,7 @@ pub async fn start(
     });
     let node = db.node.clone();
     let app = router(App {
+        backup: Arc::new(Semaphore::new(1)),
         work: Arc::new(Semaphore::new(db.node.max_connections.min(128))),
         db,
         stats: stats.clone(),

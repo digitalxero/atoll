@@ -70,8 +70,22 @@ pub fn open_all(node: &Node, layout: &Layout) -> Result<Vec<(Group, Store, Machi
         .values()
         .filter(|g| g.voters.contains(&node.node))
     {
-        let store =
+        let mut store =
             Store::open(node, group, new).with_context(|| format!("open replica {}", group.id))?;
+        if new && !node.restore.is_empty() && store.index() == 0 {
+            ensure!(
+                store.commit() == 0 && store.last_index()? == 0,
+                "restore requires a new replica"
+            );
+            let image = super::backup::load(node, layout, group.id)?;
+            let snap = store.encode(1, 1, &image)?;
+            let hs = HardState {
+                term: 1,
+                commit: 1,
+                ..Default::default()
+            };
+            store.persist(Some(&hs), &[], &snap)?;
+        }
         let image = store.decode(&store.checkpoint, layout, group.id)?;
         out.push((group.clone(), store, image));
     }
@@ -290,15 +304,7 @@ impl Store {
         hs.commit = index;
         self.persist(Some(&hs), &[], &Snapshot::default())
     }
-    pub fn compact(&mut self, index: u64, image: &Machine) -> Result<u64> {
-        if index <= self.index() {
-            return Ok(self.index());
-        }
-        ensure!(
-            index <= self.commit() && image.revision <= index,
-            "attempt to checkpoint uncommitted state"
-        );
-        let term = self.term(index)?;
+    fn encode(&self, index: u64, term: u64, image: &Machine) -> Result<Snapshot> {
         let mut buf = Vec::new();
         buf.extend_from_slice(&self.scope);
         buf.extend_from_slice(&index.to_be_bytes());
@@ -315,6 +321,18 @@ impl Store {
             .set_conf_state(self.state.conf_state.clone());
         snap.data = seal(&buf).into();
         drop(buf);
+        Ok(snap)
+    }
+    pub fn compact(&mut self, index: u64, image: &Machine) -> Result<u64> {
+        if index <= self.index() {
+            return Ok(self.index());
+        }
+        ensure!(
+            index <= self.commit() && image.revision <= index,
+            "attempt to checkpoint uncommitted state"
+        );
+        let term = self.term(index)?;
+        let snap = self.encode(index, term, image)?;
         let w = self.db.begin_write()?;
         w.open_table(META)?
             .insert("snapshot", seal(&snap.write_to_bytes()?).as_slice())?;

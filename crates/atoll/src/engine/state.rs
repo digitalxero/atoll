@@ -128,6 +128,15 @@ pub struct Applied {
     pub event: Option<Arc<Event>>,
 }
 impl Machine {
+    pub(super) fn backup_data(&self) -> Self {
+        Self {
+            revision: self.revision,
+            data_bytes: self.data_bytes,
+            dynamic: self.dynamic.clone(),
+            tables: self.tables.clone(),
+            ..Self::default()
+        }
+    }
     pub fn schema(&self, layout: &Layout, name: &str) -> Result<Arc<Table>> {
         layout
             .schemas

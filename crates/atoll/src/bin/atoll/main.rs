@@ -63,6 +63,9 @@ enum Command {
         port: u16,
         #[arg(long)]
         spec: Option<PathBuf>,
+        /// Require verified backup data for every group prior to serving.
+        #[arg(long)]
+        restore_manifest: Vec<PathBuf>,
         #[arg(long, default_value = "127.0.0.1")]
         bind: IpAddr,
     },
@@ -111,6 +114,16 @@ enum Command {
         cursor: Option<String>,
         #[arg(long, conflicts_with = "cursor")]
         snapshot: bool,
+    },
+    /// Save authorized groups on the peer's disk. All local groups by default.
+    Backup {
+        #[arg(long)]
+        group: Vec<u64>,
+    },
+    /// Stage the local groups on a fresh peer initialized with --restore-manifest.
+    Restore {
+        #[arg(long, required = true)]
+        from: Vec<PathBuf>,
     },
     /// Persist an applied checkpoint and compact each local group's log.
     Checkpoint,
@@ -183,6 +196,7 @@ async fn main() -> Result<()> {
             peers,
             port,
             spec,
+            restore_manifest,
             bind,
         } => {
             let top = if let Some(path) = spec {
@@ -191,7 +205,7 @@ async fn main() -> Result<()> {
                 Topology::local(peers, port)?
             };
             let count = top.peers.len();
-            provision(&dir, top, bind)?;
+            atoll::config::provision_with_recovery(&dir, top, bind, &restore_manifest)?;
             println!(
                 "Provisioned {count} peer(s) in {}. Keep ca.key offline and distribute each node directory separately.",
                 dir.display()
@@ -264,6 +278,11 @@ async fn main() -> Result<()> {
             while let Some(event) = changes.next().await {
                 println!("{}", serde_json::to_string(&event?)?);
             }
+        }
+        Command::Backup { group } => print(client(&home, true)?.backup(&group).await?)?,
+        Command::Restore { from } => {
+            let staged = atoll::engine::backup::stage(&Node::load(&home)?, &from)?;
+            print(serde_json::json!({"groups":staged}))?;
         }
         Command::Checkpoint => print(client(&home, true)?.checkpoint().await?)?,
         Command::Transfer { group, to } => print(client(&home, true)?.transfer(group, to).await?)?,
