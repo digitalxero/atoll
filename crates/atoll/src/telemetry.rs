@@ -44,7 +44,7 @@ const OPERATIONS: [&str; 12] = [
     "postgres.auth",
     "postgres.other",
 ];
-const INSTRUMENTS: [&str; 21] = [
+const INSTRUMENTS: [&str; 24] = [
     "atoll.connections",
     "atoll.connections.limit",
     "atoll.inflight",
@@ -52,6 +52,9 @@ const INSTRUMENTS: [&str; 21] = [
     "atoll.queue.depth",
     "atoll.pending",
     "atoll.rows",
+    "atoll.data.bytes",
+    "atoll.data.limit.bytes",
+    "atoll.data.max.ratio",
     "atoll.rows.written",
     "atoll.transactions.committed",
     "atoll.raft.log.bytes",
@@ -291,6 +294,15 @@ impl Telemetry {
             ("atoll.queue.depth", sum(|r| r.queue as u64)),
             ("atoll.pending", sum(|r| r.pending as u64)),
             ("atoll.rows", sum(|r| r.rows as u64)),
+            ("atoll.data.bytes", sum(|r| r.data_bytes as u64)),
+            ("atoll.data.limit.bytes", sum(|r| r.data_limit as u64)),
+            (
+                "atoll.data.max.ratio",
+                groups
+                    .iter()
+                    .map(|r| r.data_bytes as f64 / r.data_limit.max(1) as f64)
+                    .fold(0.0, f64::max),
+            ),
             ("atoll.rows.written", sum(|r| r.rows_written)),
             ("atoll.transactions.committed", sum(|r| r.transactions)),
             ("atoll.raft.log.bytes", sum(|r| r.log_bytes)),

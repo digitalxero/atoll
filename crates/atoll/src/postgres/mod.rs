@@ -248,7 +248,11 @@ pub async fn start(
                 _=stop.changed()=>break,
                 Some(result)=sessions.join_next()=>if let Err(err)=result{tracing::error!(panic=err.is_panic(),"SQL session terminated");},
                 result=listener.accept()=>{
-                    let (tcp,_)=result?;
+                    let (tcp,source) = result?;
+                    if !shared.db.node.accepts_client(source.ip()) {
+                        shared.stats.begin("postgres.auth",None).finish(false);
+                        continue;
+                    }
                     let Ok(slot)=capacity.clone().try_acquire_owned()else{continue};
                     let shared=shared.clone();
                     sessions.spawn(async move{

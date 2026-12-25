@@ -43,6 +43,10 @@ pub struct Peer {
     pub api: u16,
     pub pg: u16,
     pub raft: u16,
+    /// Accepted TCP source networks for HTTPS and PostgreSQL. With placement
+    /// restrictions an omitted list only accepts loopback.
+    #[serde(default)]
+    pub client_networks: Vec<ipnet::IpNet>,
 }
 impl Peer {
     pub fn endpoint(&self, port: u16) -> String {
@@ -114,6 +118,7 @@ impl Topology {
                     api: base + 11,
                     pg: base,
                     raft: base + 18,
+                    client_networks: vec![],
                 }
             })
             .collect();
@@ -209,6 +214,13 @@ impl Layout {
                     && label(&peer.name)
                     && (label(&peer.host) || peer.host.parse::<IpAddr>().is_ok()),
                 "invalid peer label or hostname"
+            );
+            ensure!(
+                peer.client_networks.len() <= 256
+                    && peer.client_networks.iter().all(|net| {
+                        net.addr() == net.network() && net.addr() == net.addr().to_canonical()
+                    }),
+                "client networks must use canonical IPv4 or IPv6 prefixes"
             );
             for port in [peer.api, peer.pg, peer.raft] {
                 ensure!(
@@ -325,6 +337,35 @@ impl Layout {
                     groups: allowed,
                 },
             );
+        }
+        if top.tables.iter().any(|t| !t.exclude.is_empty()) {
+            let configured = top
+                .peers
+                .iter()
+                .filter(|p| !p.client_networks.is_empty())
+                .count();
+            ensure!(
+                configured == 0 || configured == top.peers.len(),
+                "configure client networks on all restricted peers or use local loopback only"
+            );
+        }
+        // A network must not be a shortcut around a row placement. Matching
+        // ingress networks are safe only for peers with identical visibility.
+        for (index, peer) in top.peers.iter().enumerate() {
+            for other in top.peers.iter().skip(index + 1) {
+                if groups
+                    .values()
+                    .any(|g| g.voters.contains(&peer.id) != g.voters.contains(&other.id))
+                {
+                    ensure!(
+                        !peer.client_networks.iter().any(|a| other
+                            .client_networks
+                            .iter()
+                            .any(|b| a.contains(&b.network()) || b.contains(&a.network()))),
+                        "client networks overlap across different placements"
+                    );
+                }
+            }
         }
         Ok(Self {
             groups,
@@ -542,6 +583,14 @@ impl Node {
     }
     pub fn listen(&self, port: u16) -> SocketAddr {
         SocketAddr::new(self.bind, port)
+    }
+    pub fn accepts_client(&self, addr: IpAddr) -> bool {
+        let addr = addr.to_canonical();
+        let networks = &self.me().client_networks;
+        if networks.is_empty() {
+            return addr.is_loopback() || self.topology.tables.iter().all(|t| t.exclude.is_empty());
+        }
+        networks.iter().any(|network| network.contains(&addr))
     }
     pub fn fingerprint(&self) -> [u8; 32] {
         let content = postcard::to_stdvec(&(FORMAT, self.cluster, &self.topology))
@@ -780,6 +829,17 @@ mod tests {
         assert!(Layout::build(&top).is_err());
         top.tables[0].exclude[1].field = "status".into();
         assert!(Layout::build(&top).is_err());
+    }
+    #[test]
+    fn network_sources_follow_visibility() {
+        let mut top = Topology::local(3, 7432).unwrap();
+        top.peers[0].client_networks = vec!["10.1.0.0/16".parse().unwrap()];
+        assert!(Layout::build(&top).is_err());
+        top.peers[1].client_networks = vec!["10.1.2.0/24".parse().unwrap()];
+        top.peers[2].client_networks = vec!["10.2.0.0/16".parse().unwrap()];
+        assert!(Layout::build(&top).is_err());
+        top.peers[1].client_networks = vec!["10.2.2.0/24".parse().unwrap()];
+        Layout::build(&top).unwrap();
     }
     #[test]
     fn credentials_are_local_and_bootstrap_never_overwrites() {

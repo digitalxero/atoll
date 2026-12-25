@@ -13,6 +13,10 @@ use std::{
 use uuid::Uuid;
 
 pub const MAX_RECEIPTS: usize = 65_536;
+// Leave headroom for the schema, receipts and replay window. Exceeding
+// checkpoint capacity must reject a write before modifying replicated data.
+pub const MAX_DATA_BYTES: usize = 640 * 1024 * 1024;
+const MAX_SCHEMA_BYTES: usize = 8 * 1024 * 1024;
 const MAX_HISTORY: usize = 4096;
 const HISTORY_BYTES: usize = 16 * 1024 * 1024;
 
@@ -80,9 +84,34 @@ struct Cached {
     result: Result<Receipt>,
 }
 type Rows = HashMap<Key, Arc<Row>>;
+// Upper bound on the serialized key/value, including length prefixes and
+// option discriminants. This must stay deterministic on every architecture.
+fn row_cost(key: &Key, row: &Row) -> usize {
+    key.len()
+        + 16
+        + row
+            .iter()
+            .map(|v| v.as_ref().map_or(1, |s| s.len() + 6))
+            .sum::<usize>()
+}
+fn table_cost(rows: &Rows) -> usize {
+    rows.iter().map(|(key, row)| row_cost(key, row)).sum()
+}
+fn check_catalog(tables: &BTreeMap<String, Arc<Table>>) -> Result<()> {
+    if tables.len() > 4096
+        || postcard::to_stdvec(tables)
+            .map_err(|_| Fault::internal())?
+            .len()
+            > MAX_SCHEMA_BYTES
+    {
+        return Err(Fault::too_large());
+    }
+    Ok(())
+}
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Machine {
     pub revision: u64,
+    pub data_bytes: usize,
     pub rows_written: u64,
     pub tx_count: u64,
     pub dynamic: BTreeMap<String, Arc<Table>>,
@@ -221,6 +250,7 @@ impl Machine {
                         return Err(Fault::invalid("invalid table drop"));
                     }
                 }
+                check_catalog(&next)?;
                 let old = std::mem::replace(&mut self.dynamic, next);
                 let result = if batches.is_empty() {
                     Ok(0)
@@ -233,7 +263,9 @@ impl Machine {
                 }
                 if !drop.is_empty() {
                     for name in drop {
-                        self.tables.remove(&name);
+                        if let Some(rows) = self.tables.remove(&name) {
+                            self.data_bytes -= table_cost(&rows);
+                        }
                     }
                     self.lost_before = _index;
                     self.history.clear();
@@ -248,6 +280,7 @@ impl Machine {
                 }
                 let mut pending: BTreeMap<String, HashMap<Key, Option<Arc<Row>>>> = BTreeMap::new();
                 let mut affected = 0;
+                let mut bytes = self.data_bytes;
                 for batch in batches {
                     let table = self.schema(layout, &batch.table)?;
                     let old = self.tables.get(&batch.table);
@@ -261,18 +294,20 @@ impl Machine {
                             return Err(Fault::forbidden());
                         }
                         let key = table.key(&row)?;
-                        if batch.mode != Mode::Upsert {
-                            let exists = match staged.get(&key) {
-                                Some(previous) => previous.is_some(),
-                                None => old.is_some_and(|o| o.contains_key(&key)),
-                            };
-                            match (batch.mode, exists) {
-                                (Mode::Insert, true) => {
-                                    return Err(Fault::new("23505", "duplicate primary key"));
-                                }
-                                (Mode::Update | Mode::Delete, false) => continue,
-                                _ => {}
+                        let previous = match staged.get(&key) {
+                            Some(row) => row.as_ref(),
+                            None => old.and_then(|o| o.get(&key)),
+                        };
+                        match (batch.mode, previous) {
+                            (Mode::Insert, Some(_)) => {
+                                return Err(Fault::new("23505", "duplicate primary key"));
                             }
+                            (Mode::Update | Mode::Delete, None) => continue,
+                            (_, Some(old)) => bytes -= row_cost(&key, old),
+                            _ => {}
+                        }
+                        if batch.mode != Mode::Delete {
+                            bytes += row_cost(&key, &row);
                         }
                         staged.insert(key, (batch.mode != Mode::Delete).then(|| row.clone()));
                         rows.push(row);
@@ -282,6 +317,10 @@ impl Machine {
                         changes.push(Batch { rows, ..batch });
                     }
                 }
+                if bytes > MAX_DATA_BYTES {
+                    return Err(Fault::new("53100", "replica data limit reached"));
+                }
+                self.data_bytes = bytes;
                 for (table, mutations) in pending {
                     let target = self.tables.entry(table).or_default();
                     for (key, row) in mutations {
@@ -297,7 +336,11 @@ impl Machine {
         }
     }
     pub fn validate_image(&self, layout: &Layout, group: GroupId) -> Result<()> {
-        if self.order.len() != self.receipts.len()
+        check_catalog(&self.dynamic)?;
+        if self.data_bytes != self.tables.values().map(table_cost).sum::<usize>()
+            || self.data_bytes > MAX_DATA_BYTES
+            || self.history_bytes > HISTORY_BYTES
+            || self.order.len() != self.receipts.len()
             || self.order.len() > MAX_RECEIPTS
             || self.history.len() > MAX_HISTORY
             || self.history_bytes != self.history.iter().map(|e| e.bytes).sum::<usize>()
@@ -344,6 +387,29 @@ mod tests {
     use super::*;
     use crate::config::Topology;
     use sha2::{Digest, Sha256};
+    #[test]
+    fn oversized_change_never_commits_a_partial_table() {
+        let layout = Layout::build(&Topology::local(1, 7432).unwrap()).unwrap();
+        let row = Arc::new(
+            layout.schemas["orders"]
+                .json_row(&serde_json::json!({"customer_id":"a","id":1}), false)
+                .unwrap(),
+        );
+        let tx = Transaction::write(vec![Batch {
+            table: "orders".into(),
+            mode: Mode::Insert,
+            rows: vec![row],
+        }]);
+        let mut m = Machine {
+            data_bytes: MAX_DATA_BYTES - 1,
+            ..Machine::default()
+        };
+        let result = m.apply(&layout, 1, 1, tx, [0; 32], 80);
+        assert_eq!(result.receipt.unwrap_err().code, "53100");
+        assert_eq!(m.count(), 0);
+        assert_eq!(m.data_bytes, MAX_DATA_BYTES - 1);
+        assert!(m.history.is_empty());
+    }
     #[test]
     fn all_or_nothing_and_retries_survive_snapshot() {
         let plan = Layout::build(&Topology::local(3, 9000).unwrap()).unwrap();

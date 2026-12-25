@@ -12,6 +12,7 @@ export interface Peer {
   api: number;
   pg: number;
   raft: number;
+  client_networks: string[];
 }
 export interface Group {
   id: number;
@@ -24,6 +25,8 @@ export interface Group {
   log_bytes: number;
   revision: number;
   rows: number;
+  data_bytes: number;
+  data_limit: number;
   rows_written: number;
   transactions: number;
   queue: number;

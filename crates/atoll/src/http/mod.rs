@@ -327,6 +327,7 @@ pub async fn start(
         }
         Ok(())
     });
+    let node = db.node.clone();
     let app = router(App {
         work: Arc::new(Semaphore::new(db.node.max_connections.min(128))),
         db,
@@ -341,7 +342,11 @@ pub async fn start(
                 _=stop.changed()=>break,
                 Some(_)=clients.join_next()=>{},
                 pair=socket.accept()=>{
-                    let (socket,_)=pair?;
+                    let (socket,source) = pair?;
+                    if !node.accepts_client(source.ip()) {
+                        stats.begin("http.auth",None).finish(false);
+                        continue;
+                    }
                     let Ok(slot)=capacity.clone().try_acquire_owned()else{continue};
                     let (app,stats,accept)=(app.clone(),stats.clone(),accept.clone());
                     clients.spawn(async move{
