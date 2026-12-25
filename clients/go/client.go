@@ -280,8 +280,7 @@ func (c *client) Changes(ctx context.Context, table, cursor string, snapshot boo
 		return nil, err
 	}
 	if strings.Split(resp.Header.Get("Content-Type"), ";")[0] != "text/event-stream" {
-		resp.Body.Close()
-		return nil, errors.New("expected a change stream")
+		return nil, errors.Join(errors.New("expected a change stream"), resp.Body.Close())
 	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 8192), maxBody)

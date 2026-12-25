@@ -29,8 +29,8 @@ func TestLivePeer(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	ca, err := os.ReadFile(os.Getenv("ATOLL_CA"))
-	require.NoError(t, err)
+	ca := []byte(os.Getenv("ATOLL_TEST_CA_PEM"))
+	require.NotEmpty(t, ca)
 	db, err := atoll.NewClient().WithEndpoint(endpoint).WithToken(os.Getenv("ATOLL_TOKEN")).WithCA(ca).Build()
 	require.NoError(t, err)
 	defer db.CloseIdleConnections()
