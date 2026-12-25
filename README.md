@@ -38,7 +38,8 @@ The [three-peer example](./docs/quickstart.md) places orders for `customer_id = 
 - [Understand replication and consistency](./docs/architecture.md)
 - [Rotate keys, transfer leadership and restore backups](./docs/operations.md)
 - [Export metrics and traces](./docs/observability.md)
-- [Run the crash-verified benchmark](./docs/performance.md)
+- [Review throughput and latency or repeat the benchmarks](./docs/performance.md)
+- [See how the public preview was verified](./benchmarks/v0.1.0-preview.1/validation.md)
 - [Review trust boundaries and preview limits](./docs/security.md)
 
 ## Work on Atoll

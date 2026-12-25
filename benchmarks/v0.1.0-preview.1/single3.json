@@ -1,0 +1,113 @@
+{
+  "acknowledged_rows": 19113,
+  "bucket_requests": {
+    "bench-cf30c7fec8-0-0": 1074,
+    "bench-cf30c7fec8-1-2": 1044,
+    "bench-cf30c7fec8-10-1": 1047,
+    "bench-cf30c7fec8-11-5": 1059,
+    "bench-cf30c7fec8-12-3": 1075,
+    "bench-cf30c7fec8-13-3": 1047,
+    "bench-cf30c7fec8-14-3": 1062,
+    "bench-cf30c7fec8-15-1": 1085,
+    "bench-cf30c7fec8-16-1": 1047,
+    "bench-cf30c7fec8-17-3": 1059,
+    "bench-cf30c7fec8-2-2": 1064,
+    "bench-cf30c7fec8-3-2": 1076,
+    "bench-cf30c7fec8-4-6": 1041,
+    "bench-cf30c7fec8-5-0": 1060,
+    "bench-cf30c7fec8-6-0": 1076,
+    "bench-cf30c7fec8-7-2": 1047,
+    "bench-cf30c7fec8-8-0": 1067,
+    "bench-cf30c7fec8-9-2": 1083
+  },
+  "commits": 19113,
+  "mode": "insert",
+  "peers": 3,
+  "request_milliseconds": {
+    "max": 134.064,
+    "p50": 9.018,
+    "p95": 13.999,
+    "p99": 17.184
+  },
+  "requests": 19113,
+  "rows_per_second": 1910.272035052165,
+  "rows_per_transaction": 1,
+  "seconds": 10.005381249,
+  "transactions_per_request": 1,
+  "transactions_per_second": 1910.272035052165,
+  "transport": "https/json",
+  "workers": 18,
+  "sha256": "b54fe9a45b329c18ea0ebc3d6c2ab3a17d9b7823e3c0bc92f8902d5591e239cb",
+  "hardware": {
+    "os": "Linux",
+    "machine": "x86_64",
+    "cpus": 20
+  },
+  "environment": "three local processes, loopback TLS, synchronous persistence",
+  "shards": 6,
+  "replicas": [
+    {
+      "peer": 1,
+      "rows": 19113,
+      "commits": 19113,
+      "rows_written": 19113,
+      "leaders": [
+        1,
+        5
+      ]
+    },
+    {
+      "peer": 2,
+      "rows": 19113,
+      "commits": 19113,
+      "rows_written": 19113,
+      "leaders": [
+        3,
+        6
+      ]
+    },
+    {
+      "peer": 3,
+      "rows": 19113,
+      "commits": 19113,
+      "rows_written": 19113,
+      "leaders": [
+        2,
+        4,
+        7
+      ]
+    }
+  ],
+  "verified_after_sigkill": {
+    "1": {
+      "rows": 3225,
+      "sha256": "b066e90a379fbfe7a9a7f2487a648dc444c36da5609042296d727744f99e738c",
+      "revision": 3225
+    },
+    "3": {
+      "rows": 3138,
+      "sha256": "d450953157b3668f2a2b1a633e84355ebec532dd33b81dd173ab44f43e185e21",
+      "revision": 3138
+    },
+    "6": {
+      "rows": 3135,
+      "sha256": "517f9926c16cd0c5bbaed7b7eca19cd92b698ba801837f2590da56cd81c1d51c",
+      "revision": 3135
+    },
+    "7": {
+      "rows": 3178,
+      "sha256": "f8ec826caa452cb7d1d8a47874ed3c897c8faa38fa853aea30cd0c80e808fafb",
+      "revision": 3178
+    },
+    "4": {
+      "rows": 3193,
+      "sha256": "55e4313d78dc7f136348ed045fa9f0e9e097b593c654c8497d4c5b2c87105214",
+      "revision": 3193
+    },
+    "5": {
+      "rows": 3244,
+      "sha256": "ef8318659606f90d70d266dd60dde240adf1a86c74f45df5bbdb617ce0982dfb",
+      "revision": 3244
+    }
+  }
+}

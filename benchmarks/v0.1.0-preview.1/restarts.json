@@ -1,0 +1,41 @@
+{
+  "commits": 6400,
+  "deliveries": 17600,
+  "retries": 39,
+  "reconnects": 209,
+  "interruptions": [
+    {
+      "killed": 1,
+      "leader": 1,
+      "elapsed_at_ready_seconds": 6.06
+    },
+    {
+      "killed": 2,
+      "leader": 2,
+      "elapsed_at_ready_seconds": 12.026
+    },
+    {
+      "killed": 1,
+      "leader": 1,
+      "elapsed_at_ready_seconds": 18.005
+    },
+    {
+      "killed": 1,
+      "leader": 2,
+      "elapsed_at_ready_seconds": 24.004
+    },
+    {
+      "killed": 2,
+      "leader": 2,
+      "elapsed_at_ready_seconds": 29.99
+    },
+    {
+      "killed": 3,
+      "leader": 3,
+      "elapsed_at_ready_seconds": 36.495
+    }
+  ],
+  "seconds": 71.434,
+  "sha256": "b54fe9a45b329c18ea0ebc3d6c2ab3a17d9b7823e3c0bc92f8902d5591e239cb",
+  "wheel_sha256": "2956f1e186d174bac315cb6018864d77bdb2c8f05e03dda2eda9c3426726911b"
+}

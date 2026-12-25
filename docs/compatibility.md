@@ -68,3 +68,5 @@ No general `ALTER TABLE`, foreign keys, secondary indexes, sequences, stored pro
 The [integration suite](../tests/e2e.py) runs real peers. It covers psql, psycopg, asyncpg, tokio-postgres, Go pgx, node-postgres and pgJDBC. The exercised paths include TLS verification and bad credentials, binary values, COPY round trips, savepoints, cancellation, cursor fetches and metadata discovery. Each driver covers a different portion of the surface. These checks do not certify an ORM, a migration framework or a complete PostgreSQL conformance suite.
 
 The preview's catalog checks ran locally with psql 15.20, 16.16, 17.12, 18.7 and 19.0. The [driver tests](../tests/drivers.py) also issue the newer clients' constraint lookup on older CI clients.
+
+On the [published preview](../benchmarks/v0.1.0-preview.1/validation.md), six SQL writers competed for the same 96 restricted order keys through the two eligible peers. Each key had one winner. The excluded peer returned no restricted rows through SQL or COPY before or after a forced restart.

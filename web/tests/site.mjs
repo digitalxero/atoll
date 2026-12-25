@@ -139,6 +139,30 @@ try {
     await page.goto(origin + 'docs/' + file)
     await page.evaluate(() => document.fonts.ready)
     assert.equal(await page.locator('main h1').count(), 1)
+    if (file === 'performance.html') {
+      const chart = page.locator('figure.measurements')
+      const rows = chart.locator('details')
+      assert.equal(await rows.count(), 4)
+      const bars = await chart
+        .locator('.pace')
+        .evaluateAll((xs) => xs.map((x) => Number.parseFloat(x.getAttribute('width'))))
+      assert.ok(bars.length === 4 && bars.every((w) => w > 0 && w <= 100))
+      assert.equal(await chart.locator('a[href$=".json"]').count(), 8)
+      await chart.scrollIntoViewIfNeeded()
+      await capture('measurements')
+      for (const [index, runs] of [3, 3, 1, 1].entries()) {
+        const row = rows.nth(index)
+        const summary = row.locator('summary')
+        assert.equal(await row.locator('li:visible').count(), 0)
+        await summary.focus()
+        await page.keyboard.press('Enter')
+        assert.equal(await row.locator('li:visible').count(), runs)
+        assert.match(await row.innerText(), /p50 .*p95 .*p99 .* ms/)
+      }
+      await page.setViewportSize({ width: 375, height: 829 })
+      await chart.locator('summary').first().scrollIntoViewIfNeeded()
+      await capture('measurements-phone')
+    }
     await checkLinks()
     await audit(file)
     await layout(file)

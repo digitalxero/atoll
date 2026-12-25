@@ -706,6 +706,119 @@ footer {
 .prose th {
   background: var(--sun);
 }
+.measurements {
+  margin: 1.6em 0;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.measurements figcaption {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 12px;
+  flex-wrap: wrap;
+  padding-bottom: 11px;
+  border-bottom: var(--line);
+}
+.measurements figcaption span,
+.measurements small {
+  font-size: 15px;
+}
+.measurements details {
+  border-bottom: 1px solid #31213f65;
+}
+.measurements summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding: 14px 0;
+  list-style: none;
+  cursor: pointer;
+}
+.measurements summary::-webkit-details-marker {
+  display: none;
+}
+.measurements .run-label {
+  font-weight: 700;
+}
+.measurements .run-label::before {
+  content: '+';
+  display: inline-block;
+  width: 1.35em;
+  line-height: 1.35;
+  border: 1px solid;
+  border-radius: 50%;
+  margin-right: 8px;
+  text-align: center;
+  background: var(--sun);
+  font: 600 14px/1.2 var(--mono);
+}
+.measurements details[open] .run-label::before {
+  content: '−';
+}
+.measurements summary:hover .run-label {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.measurements strong,
+.run-p95 {
+  text-align: right;
+  font-family: var(--mono);
+}
+.measurements svg {
+  grid-column: 1/-1;
+  display: block;
+}
+.measurements .rail {
+  fill: #ecdfcb;
+}
+.measurements .pace {
+  fill: var(--coral);
+  stroke: var(--ink);
+}
+.measurements details:nth-of-type(2) .pace {
+  fill: var(--mint);
+}
+.measurements details:nth-of-type(3) .pace {
+  fill: var(--lilac);
+}
+.measurements details:nth-of-type(4) .pace {
+  fill: var(--sun);
+}
+.run-range,
+.run-p95 {
+  font-size: 14px;
+}
+.measurements ol {
+  list-style: none;
+  padding: 12px 16px;
+  background: #f6edda;
+  border-radius: 10px;
+  margin-top: 0;
+  font-size: 15px;
+}
+.measurements li span {
+  display: block;
+}
+.measurements li + li {
+  border-top: 1px solid #31213f4d;
+  margin-top: 10px;
+  padding-top: 10px;
+}
+.measurements small {
+  display: block;
+  margin-top: 9px;
+}
+@media (max-width: 460px) {
+  .measurements summary {
+    font-size: 15px;
+  }
+  .measurements .run-range,
+  .measurements .run-p95 {
+    font-size: 12px;
+  }
+}
 .prose td,
 .prose th {
   border: 1px solid #31213f6b;

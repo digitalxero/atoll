@@ -4,7 +4,9 @@ Atoll v0.1.0-preview.1 targets Linux x86-64. Use test data. The server, command-
 
 ## Verify the release
 
-Use an empty directory. The OpenPGP fingerprint is `31DE 459E CF5B 7833 6149 5159 6E92 9A05 F612 2697`. Check it against an independent copy of the [release key](../deploy/keys/atoll.asc) before trusting it. These Bash commands stop on errors, pin the public key bytes, verify the signature and check each named file against the signed manifest.
+Start with Bash, curl, GnuPG, gpgv and a working system CA trust store. On minimal Debian or Ubuntu systems, install `ca-certificates` from the OS repository first. Leave HTTPS certificate verification enabled.
+
+Use an empty directory. The OpenPGP fingerprint is `31DE 459E CF5B 7833 6149 5159 6E92 9A05 F612 2697`. Check it against an independent copy of the [release key](../deploy/keys/atoll.asc) before trusting it. These commands stop on errors, pin the public key bytes, verify the signature and check each named file against the signed manifest.
 
 ```sh
 set -euo pipefail
@@ -41,7 +43,7 @@ Continue with [three peers](./quickstart.md). To start one peer instead, use `at
 
 ## Debian and Ubuntu
 
-Use the verified `atoll.asc` from above. The key is scoped to the Atoll preview repository. The install checks use Debian 12.
+Use the verified `atoll.asc` from above. The key is scoped to the Atoll preview repository. We tested installs from this repository on Debian 12, Debian 13 and Ubuntu 24.04.
 
 ```sh
 repo=https://gitlab.com/api/v4/projects/90730365/packages/generic/atoll-linux-preview/1

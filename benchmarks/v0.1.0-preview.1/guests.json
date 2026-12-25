@@ -1,0 +1,68 @@
+{
+  "sha256": "b54fe9a45b329c18ea0ebc3d6c2ab3a17d9b7823e3c0bc92f8902d5591e239cb",
+  "seconds": 10.097691382,
+  "transactions_per_second": 129094.06226493444,
+  "commits": 1303552,
+  "rows_per_transaction": 1,
+  "transactions_per_request": 1024,
+  "workers": 9,
+  "mode": "insert",
+  "peers": 3,
+  "shards": 3,
+  "entry_points": [
+    {
+      "peer": 1,
+      "requests": 426,
+      "commits": 436224,
+      "seconds": 10.037498,
+      "p95_request_ms": 193.31,
+      "buckets": {
+        "bench-6cb7f5aca1-0-3": 196,
+        "bench-6cb7f5aca1-1-0": 116,
+        "bench-6cb7f5aca1-2-0": 114
+      }
+    },
+    {
+      "peer": 2,
+      "requests": 428,
+      "commits": 438272,
+      "seconds": 10.0422,
+      "p95_request_ms": 205.816,
+      "buckets": {
+        "bench-9b618cd144-0-1": 120,
+        "bench-9b618cd144-1-3": 188,
+        "bench-9b618cd144-2-3": 120
+      }
+    },
+    {
+      "peer": 3,
+      "requests": 419,
+      "commits": 429056,
+      "seconds": 10.033081,
+      "p95_request_ms": 215.438,
+      "buckets": {
+        "bench-1b2e656347-0-0": 115,
+        "bench-1b2e656347-1-1": 115,
+        "bench-1b2e656347-2-1": 189
+      }
+    }
+  ],
+  "verified_after_sigkill": {
+    "1": {
+      "rows": 441344,
+      "revision": 441344,
+      "sha256": "b392137e08944af7aad3b1bf3fd9db0fba39f6c69d0f50338686bd5156439f0f"
+    },
+    "3": {
+      "rows": 429056,
+      "revision": 429056,
+      "sha256": "0d232f5cf6c6c9fe5e0179e985fd898081b96575499b5c51dc171dcbadee7cd9"
+    },
+    "4": {
+      "rows": 433152,
+      "revision": 433152,
+      "sha256": "97b0ae8815ac639bea6195df3239dcb802225efc8fdc826fa6eb9d4af8975c1d"
+    }
+  },
+  "environment": "Three Debian 12 KVM guests on one physical host, two vCPUs and 1536 MiB RAM each, individual virtual disks, virtual NICs and a private hub"
+}

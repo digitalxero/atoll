@@ -18,12 +18,15 @@ import {
 } from 'lucide-preact'
 import sharp from 'sharp'
 import MarkdownIt from 'markdown-it'
+import { measurements } from './measurements.mjs'
 
 const out = '../public/'
 const read = (path) => readFile(path, 'utf8')
 const write = (path, data) => writeFile(out + path, data)
 const copy = (src, path) => copyFile(src, out + path)
 const source = 'https://gitlab.com/digitalxero/atoll'
+// Guides and measured results can be updated after publishing the server.
+const guideRef = /^[a-f0-9]{40}$/.test(process.env.CI_COMMIT_SHA ?? '') ? process.env.CI_COMMIT_SHA : 'main'
 const tag = 'v' + (await read('../Cargo.toml')).match(/^version = "(.*?)"/m)[1]
 const escape = (s) =>
   s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
@@ -222,11 +225,12 @@ md.renderer.rules.link_open = (tokens, i, opts, env, self) => {
   const href = token.attrGet('href') ?? ''
   if (/^\.\.?\//.test(href)) {
     const guide = href.match(/^\.\/([\w-]+)\.md(#[\w-]+)?$/)
+    const ref = href.startsWith('../benchmarks/') ? guideRef : tag
     token.attrSet(
       'href',
       guide && topics[guide[1]]
         ? './' + guide[1] + '.html' + (guide[2] || '')
-        : source + '/-/blob/' + tag + '/' + href.replace(/^\.\.\//, '').replace(/^\.\//, 'docs/'),
+        : source + '/-/blob/' + ref + '/' + href.replace(/^\.\.\//, '').replace(/^\.\//, 'docs/'),
     )
   }
   return linkOpen ? linkOpen(tokens, i, opts, env, self) : self.renderToken(tokens, i, opts)
@@ -250,7 +254,7 @@ for (const [i, [id, title]] of links.entries()) {
     throw new Error('Missing guide ' + id)
   }
   const text = await read('../docs/' + id + '.md')
-  const html = md.render(text)
+  const html = id === 'performance' ? await measurements(text, md, guideRef) : md.render(text)
   const next = links[(i + 1) % links.length]
   const nav = links
     .map(
@@ -262,7 +266,7 @@ for (const [i, [id, title]] of links.entries()) {
     `<!doctype html><html lang="en"><head>${META}<title>${title} · Atoll guides</title></head>
   <body class="docs">${HEADER}<main class="reading wrap" id="main">
   <aside><span class="eyebrow">Guides · ${tag}</span><nav aria-label="Guides">${nav}</nav></aside>
-  <article class="prose">${html}<div class="edit"><a href="${source}/-/blob/${tag}/docs/${id}.md">Source on GitLab ${icon(ArrowUpRight, 15)}</a>
+  <article class="prose">${html}<div class="edit"><a href="${source}/-/blob/${guideRef}/docs/${id}.md">Source on GitLab ${icon(ArrowUpRight, 15)}</a>
   <a href="./${next[0]}.html">${next[1]} ${icon(ArrowRight, 16)}</a></div></article>
   </main>${FOOTER}</body></html>`,
   )

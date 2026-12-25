@@ -1,0 +1,49 @@
+{
+  "acknowledged_rows": 3268608,
+  "bucket_requests": {
+    "live-0": 1062,
+    "live-1": 1069,
+    "live-3": 1061
+  },
+  "commits": 3268608,
+  "events_per_second": 162718.374199087,
+  "events_per_write": 3,
+  "mode": "upsert",
+  "peers": 3,
+  "requests": 3192,
+  "round_milliseconds": {
+    "max": 481.132,
+    "p50": 53.233,
+    "p95": 65.544,
+    "p99": 190.481
+  },
+  "rows_per_transaction": 1,
+  "seconds": 60.26254901,
+  "shards": 3,
+  "subscriptions": 9,
+  "transactions_per_request": 1024,
+  "transactions_per_second": 54239.458066362335,
+  "transport": "HTTPS and SSE",
+  "verified_events": 9805824,
+  "workers": 3,
+  "sha256": "b54fe9a45b329c18ea0ebc3d6c2ab3a17d9b7823e3c0bc92f8902d5591e239cb",
+  "crate_sha256": "6c2202b9cf52c1b780a8a70e9a7941d6915ebeaf47afff10e23407b17f7c97d9",
+  "environment": "three local processes, loopback TLS, synchronous persistence",
+  "verified_after_sigkill": {
+    "1": {
+      "rows": 1024,
+      "sha256": "e5381d75c7e9a7f4c39390fd533c6224d07e249630379d6f436a9f26df69f0ac",
+      "revision": 1087488
+    },
+    "3": {
+      "rows": 1024,
+      "sha256": "769491b6a6fabb0c01c9abf5eae741844b649d337eaf8043885e512035b4e4bb",
+      "revision": 1094656
+    },
+    "4": {
+      "rows": 1024,
+      "sha256": "1ab6a657a9b591e45b4eacf4c8f5c69fc434bbcf9daaa19097bbb92fa58100d7",
+      "revision": 1086464
+    }
+  }
+}
