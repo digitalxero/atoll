@@ -36,6 +36,7 @@ SUITES = (
     "recovery",
     "pipeline",
     "fanout",
+    "links",
     "credentials",
     "identity",
     "observability",

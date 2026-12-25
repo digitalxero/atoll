@@ -29,6 +29,18 @@ Multi-group reads combine per-group results. They do not offer a cluster-wide at
 
 The first shard can share a group with ordinary orders and the SQL schema. Other shard leaders can run on other peers. The example is useful for seeing isolation and quorum loss. For a restricted group to tolerate one voter failure, choose at least three eligible voters.
 
+## Reproduce a network interruption
+
+Use a disposable Linux host and a checkout matching the verified server. From the project directory, run
+
+```sh
+ATOLL_BIN="$(command -v atoll)" python3 tests/links.py --one-way-ms 80
+```
+
+The [network test](../tests/links.py) starts three local processes. Bounded TCP relays pass encrypted bytes and delay each direction on the replication ports. The example adds a nominal 160 ms round trip. Client traffic stays local.
+
+The test blocks incoming replication connections to one voter, checks that the other two can commit ordinary orders and verifies the restricted group's loss of quorum. It then disconnects all replication links. The peers must remain live and refuse stale reads. After reconnection the test checks recovery and retries the interrupted write with its original request ID. No external network settings change. Use this to inspect failure behavior. Actual cloud links also have bandwidth limits, jitter and packet loss.
+
 ## Capacity boundaries
 
 These are preview limits. Plan for extra memory during scans, replication, checkpointing and backup. A serialized size is not a resident-memory budget.
