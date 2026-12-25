@@ -8,6 +8,7 @@ import shutil
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -139,7 +140,17 @@ class Planning(unittest.TestCase):
             for sdk, name in sdks.names(meta["version"]).items():
                 folder = root / "sdks" / sdk
                 folder.mkdir(parents=True)
-                (folder / name).write_bytes(gzip.compress(sdk.encode()))
+                if sdk == "python":
+                    with zipfile.ZipFile(folder / name, "x") as wheel:
+                        for filename in (
+                            "atoll/__init__.py",
+                            "atoll/py.typed",
+                            "atoll.dist-info/RECORD",
+                        ):
+                            wheel.writestr(filename, b"")
+                    sdks.normalize_wheel(folder / name, 1700000000)
+                else:
+                    (folder / name).write_bytes(gzip.compress(sdk.encode()))
                 candidate.dump(
                     folder / "checks.json",
                     dict(

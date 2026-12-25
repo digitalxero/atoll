@@ -2,6 +2,7 @@
 """Package the four clients and qualify independent applications against the candidate."""
 
 import argparse
+import io
 import json
 import os
 import re
@@ -10,8 +11,10 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+import zipfile
 import zlib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import candidate
 from candidate import BASE, ROOT, digest, dump, require
@@ -53,6 +56,77 @@ def unpack(artifact, workspace):
         candidate.unpack_source(archive, workspace)
 
 
+def go_sources(artifact, project, meta):
+    # A tree-only git archive uses the wall clock. Repack its committed
+    # contents with the same fixed modes and timestamp as the server.
+    tree = subprocess.check_output(
+        ["git", "archive", "--format=tar", meta["commit"] + ":clients/go"], cwd=ROOT
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "source"
+        root.mkdir()
+        with tarfile.open(fileobj=io.BytesIO(tree)) as archive:
+            candidate.unpack_source(archive, root)
+        entries = (
+            (p.relative_to(root).as_posix(), p.read_bytes())
+            for p in sorted(root.rglob("*"))
+            if p.is_file()
+        )
+        output = Path(tmp) / artifact.name
+        candidate.write_archive(output, project + "/", entries, meta["epoch"])
+        shutil.copyfile(output, artifact)
+
+
+def wheel_entries(source):
+    items = source.infolist()
+    names = {item.filename for item in items}
+    require(
+        len(names) == len(items)
+        and {"atoll/__init__.py", "atoll/py.typed"} <= names
+        and sum(name.endswith(".dist-info/RECORD") for name in names) == 1
+        and sum(i.file_size for i in items) <= 128 * 1024**2,
+        "invalid Python client contents",
+    )
+    for item in items:
+        path = PurePosixPath(item.filename)
+        require(
+            path.parts
+            and not path.is_absolute()
+            and ".." not in path.parts
+            and "\\" not in item.filename
+            and item.filename == path.as_posix()
+            and not item.is_dir(),
+            "invalid wheel path",
+        )
+    return items
+
+
+def normalize_wheel(artifact, epoch):
+    # pip builds from the runner's working tree. Its umask and the checkout
+    # modes otherwise leak into ZIP metadata, including group/world write.
+    # Only the ZIP envelope changes. RECORD covers the original file bytes.
+    with tempfile.TemporaryDirectory() as tmp:
+        output = Path(tmp) / artifact.name
+        with zipfile.ZipFile(artifact) as source, zipfile.ZipFile(output, "x") as dest:
+            for item in wheel_entries(source):
+                entry = zipfile.ZipInfo(item.filename, time.gmtime(epoch)[:6])
+                entry.create_system = 3
+                entry.external_attr = 0o100644 << 16
+                dest.writestr(
+                    entry, source.read(item), compress_type=zipfile.ZIP_DEFLATED
+                )
+        shutil.copyfile(output, artifact)
+
+
+def verify_wheel(artifact):
+    with zipfile.ZipFile(artifact) as z:
+        for item in wheel_entries(z):
+            require(
+                item.external_attr >> 16 == 0o100644, "unexpected wheel permissions"
+            )
+        require(z.testzip() is None, "invalid wheel CRC")
+
+
 def check(base, sdk, meta, work, artifact, *, build):
     src = ROOT / "clients" / sdk
     env = {
@@ -73,16 +147,7 @@ def check(base, sdk, meta, work, artifact, *, build):
     if sdk == "go":
         project = "atoll-go-" + meta["version"]
         if build:
-            run(
-                "git",
-                "archive",
-                "--format=tar.gz",
-                f"--prefix={project}/",
-                "--output",
-                artifact,
-                meta["commit"] + ":clients/go",
-                cwd=ROOT,
-            )
+            go_sources(artifact, project, meta)
         unpack(artifact, work)
         shutil.copyfile(work / project / "client_test.go", work / "client_test.go")
         run("go", "mod", "init", "example.com/consumer")
@@ -101,6 +166,8 @@ def check(base, sdk, meta, work, artifact, *, build):
                 artifact.parent,
                 src,
             )
+            normalize_wheel(artifact, meta["epoch"])
+        verify_wheel(artifact)
         run(
             sys.executable,
             "-m",
@@ -215,7 +282,9 @@ def copy_verified(base, destination, meta):
             proof == dict(subject=meta, name=name, sha256=checksum),
             f"unqualified {sdk} package",
         )
-        if sdk != "python":
+        if sdk == "python":
+            verify_wheel(folder / name)
+        else:
             verify_archive(folder / name)
         shutil.copyfile(folder / name, destination / name)
         evidence[name] = checksum

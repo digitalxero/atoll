@@ -171,16 +171,21 @@ def archive(base, meta, path):
         ("topology.toml", (base / "topology.toml").read_bytes()),
     ]
     entries.extend((name, file.read_bytes()) for file, name in documentation())
+    write_archive(path, prefix, entries, meta["epoch"])
+
+
+def write_archive(path, prefix, entries, epoch):
+    """Use fixed ownership, file modes and commit time on all builders."""
     with (
         path.open("xb") as raw,
         gzip.GzipFile(
-            filename="", fileobj=raw, mode="wb", mtime=meta["epoch"], compresslevel=6
+            filename="", fileobj=raw, mode="wb", mtime=epoch, compresslevel=6
         ) as stream,
     ):
         with tarfile.open(fileobj=stream, format=tarfile.USTAR_FORMAT, mode="w") as tar:
             for name, data in entries:
                 member = tarfile.TarInfo(prefix + name)
-                member.mtime = meta["epoch"]
+                member.mtime = epoch
                 member.mode = 0o755 if name.startswith("bin/") else 0o644
                 if data is None:
                     member.type = tarfile.DIRTYPE

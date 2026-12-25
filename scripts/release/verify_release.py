@@ -130,6 +130,8 @@ def verify_receipts(base, files, fingerprint, version, commit):
         require(digest(folder / name) == expected, "altered file " + name)
         if name.endswith((".tar.gz", ".tgz", ".crate")):
             sdks.verify_archive(folder / name)
+        elif name.endswith(".whl"):
+            sdks.verify_wheel(folder / name)
     proof = read("provenance.json")
     checks = read("checks.json")
     meta = checks["subject"]

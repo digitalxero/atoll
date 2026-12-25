@@ -1,8 +1,11 @@
 """Fail closed on missing, duplicate or unexpected public assets."""
 
 import gzip
+import io
+import tarfile
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,13 +17,76 @@ import verify_release
 class DownloadTests(unittest.TestCase):
     version = "0.1.0-preview.1"
 
+    def test_go_package_uses_commit_time_and_regular_modes(self):
+        def tree(timestamp):
+            archive = io.BytesIO()
+            with tarfile.open(fileobj=archive, mode="w") as source:
+                item = tarfile.TarInfo("go.mod")
+                item.mode = 0o666
+                item.size = 6
+                item.mtime = timestamp
+                source.addfile(item, io.BytesIO(b"module"))
+            return archive.getvalue()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sample = Path(tmp) / "go.tar.gz"
+            meta = {"epoch": 1700000000, "commit": "abc"}
+            builds = []
+            for timestamp in [1, 2]:
+                with patch(
+                    "sdks.subprocess.check_output", return_value=tree(timestamp)
+                ):
+                    sdks.go_sources(sample, "go", meta)
+                builds.append(sample.read_bytes())
+            self.assertEqual(*builds)
+            with tarfile.open(sample) as package:
+                [member] = package.getmembers()
+                self.assertEqual(member.name, "go/go.mod")
+                self.assertEqual(member.mode, 0o644)
+                self.assertEqual(member.mtime, meta["epoch"])
+                self.assertEqual(package.extractfile(member).read(), b"module")
+
+    def test_wheel_normalization_preserves_payload_across_umasks(self):
+        files = {
+            "atoll/__init__.py": b"import sys",
+            "atoll/py.typed": b"",
+            "atoll.dist-info/RECORD": b"test",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            sample = Path(tmp) / "client.whl"
+            builds = []
+            for mode in [0o100666, 0o100664]:
+                with zipfile.ZipFile(sample, "w") as z:
+                    for name, body in files.items():
+                        item = zipfile.ZipInfo(name)
+                        item.external_attr = mode << 16
+                        z.writestr(item, body)
+                with self.assertRaisesRegex(ValueError, "permissions"):
+                    sdks.verify_wheel(sample)
+                sdks.normalize_wheel(sample, 1700000000)
+                sdks.verify_wheel(sample)
+                with zipfile.ZipFile(sample) as z:
+                    self.assertEqual({n: z.read(n) for n in z.namelist()}, files)
+                builds.append(sample.read_bytes())
+            self.assertEqual(*builds)
+            with zipfile.ZipFile(sample, "a") as z:
+                z.writestr("../escape", "bad")
+            with self.assertRaisesRegex(ValueError, "path"):
+                sdks.normalize_wheel(sample, 1700000000)
+
     def test_sdk_archives_are_single_complete_gzip_streams(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "client.crate"
             packed = gzip.compress(b"client package")
             path.write_bytes(packed)
             sdks.verify_archive(path)
-            for altered in [packed[:-3], packed + b"stale", packed * 2, b"", b"invalid"]:
+            for altered in [
+                packed[:-3],
+                packed + b"stale",
+                packed * 2,
+                b"",
+                b"invalid",
+            ]:
                 path.write_bytes(altered)
                 with self.assertRaises(ValueError):
                     sdks.verify_archive(path)
