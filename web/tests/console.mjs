@@ -53,10 +53,21 @@ page.setDefaultTimeout(7500)
 const errors = []
 const violations = []
 const traffic = []
+const activity = []
+// Keep diagnostic output free of headers, request bodies and cursor values.
+function record(req, phase) {
+  const path = new URL(req.url()).pathname
+  if (!path.startsWith('/v1/')) return
+  activity.push([path, phase])
+  if (activity.length > 16) activity.shift()
+}
 page.on('pageerror', (e) => errors.push(e.message))
 page.on('request', (req) => {
   if (/^https?:/.test(req.url())) traffic.push(req.url())
+  record(req, 'sent')
 })
+page.on('response', (res) => record(res.request(), res.status()))
+page.on('requestfailed', (req) => record(req, 'failed'))
 page.on('console', (m) => {
   if (engine === 'webkit' && m.text().startsWith('Refused to apply a stylesheet because')) {
     rejectedStyles++
@@ -106,6 +117,28 @@ const layout = async (name) => {
   }
 }
 const dialog = page.getByRole('dialog')
+async function responseFor(path) {
+  const res = await page.waitForResponse(origin + '/v1/' + path)
+  assert.equal(res.status(), 200, path + ' returned ' + res.status())
+  return res.json()
+}
+async function confirmAction(action, path, refreshRows = false) {
+  const button = btn('Confirm ' + action, dialog)
+  await button.focus()
+  const [reply, scan] = await Promise.all([
+    responseFor(path),
+    refreshRows ? responseFor('scan') : undefined,
+    button.click(),
+  ])
+  await dialog.waitFor({ state: 'hidden' })
+  if (refreshRows) {
+    assert.equal(reply.affected, 1)
+    assert.equal(scan.revisions[reply.group], reply.index)
+    assert.equal(scan.truncated, false)
+    return scan.rows
+  }
+  return reply
+}
 const runSQL = async (sql) => {
   await page.getByLabel('SQL statement').fill(sql)
   await click('Run SQL')
@@ -154,7 +187,11 @@ try {
   )
   await click('Review insert')
   await audit('review write')
-  await click('Confirm insert', dialog)
+  const inserted = await confirmAction('insert', 'write', true)
+  assert.deepEqual(
+    inserted.map((r) => r.status),
+    ['arrived'],
+  )
   await see('arrived')
   await capture('table')
   await audit('table')
@@ -166,7 +203,11 @@ try {
       JSON.stringify({ customer_id: 'x', id: '101', market: 'Japan', total: '190.25', status: 'shipped' }),
     )
   await click('Review update')
-  await click('Confirm update')
+  const changed = await confirmAction('update', 'write', true)
+  assert.deepEqual(
+    changed.map((r) => r.status),
+    ['shipped'],
+  )
   await see('shipped')
   await route('SQL editor')
   await runSQL('SELECT customer_id, id, status FROM orders ORDER BY id')
@@ -211,10 +252,12 @@ try {
   await layout('telemetry')
   await route('Recovery')
   await click('Create checkpoint')
-  await click('Confirm checkpoint')
+  const checkpoint = await confirmAction('checkpoint', 'admin/checkpoint')
+  assert.ok(checkpoint.checkpoints[2] > 0)
   await see('Local checkpoints persisted.')
   await click('Create backup')
-  await click('Confirm backup')
+  const backup = await confirmAction('backup', 'admin/backup')
+  assert.ok(backup.groups.some((g) => g.group === 2 && g.rows === 1))
   await see('Backup created')
   await click('Calculate checksums')
   await see('Copy checksum report')
@@ -250,7 +293,7 @@ try {
   await click('View row')
   await page.getByLabel('Delete this row').check()
   await click('Review delete')
-  await click('Confirm delete')
+  assert.deepEqual(await confirmAction('delete', 'write', true), [])
   await see('No rows returned by this peer.')
   await click('Sign out')
   await login('reader')
@@ -276,6 +319,9 @@ try {
       ' axe audits and 81 layouts',
   )
 } catch (e) {
+  console.error('Last API activity', activity)
+  console.error('Open dialog', await dialog.locator('h2').allTextContents())
+  console.error('Alert count', await page.getByRole('alert').count())
   await capture('failure')
   await writeFile(join(output, engine + '-failures.json'), JSON.stringify({ errors, violations }, null, 2))
   throw e
