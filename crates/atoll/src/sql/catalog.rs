@@ -37,6 +37,12 @@ pub(super) fn schema(name: &str) -> Option<Table> {
             ("collname", Text),
             ("collnamespace", Integer),
         ],
+        "pg_description" => &[
+            ("objoid", Integer),
+            ("classoid", Integer),
+            ("objsubid", Integer),
+            ("description", Text),
+        ],
         "pg_am" => &[("oid", Integer), ("amname", Text), ("amtype", Text)],
         "pg_namespace" => &[("oid", Integer), ("nspname", Text), ("nspowner", Integer)],
         "pg_class" => &[
@@ -82,6 +88,7 @@ pub(super) fn schema(name: &str) -> Option<Table> {
             ("indisvalid", Boolean),
             ("indisreplident", Boolean),
             ("indisready", Boolean),
+            ("indkey", SmallintArray),
         ],
         "pg_constraint" => &[
             ("oid", Integer),
@@ -96,6 +103,7 @@ pub(super) fn schema(name: &str) -> Option<Table> {
             ("conparentid", Integer),
             ("conislocal", Boolean),
             ("coninhcount", Integer),
+            ("conkey", SmallintArray),
         ],
         "pg_inherits" => &[
             ("inhrelid", Integer),
@@ -153,6 +161,7 @@ pub(super) fn schema(name: &str) -> Option<Table> {
             ("attcompression", Text),
             ("attinhcount", Integer),
             ("attislocal", Boolean),
+            ("attlen", Smallint),
         ],
         "pg_type" => &[
             ("oid", Integer),
@@ -164,6 +173,9 @@ pub(super) fn schema(name: &str) -> Option<Table> {
             ("typrelid", Integer),
             ("typbasetype", Integer),
             ("typcollation", Integer),
+            ("typnotnull", Boolean),
+            ("typtypmod", Integer),
+            ("typlen", Smallint),
         ],
         "pg_attrdef" => &[
             ("oid", Integer),
@@ -204,6 +216,27 @@ pub(super) fn schema(name: &str) -> Option<Table> {
         shard_by: None,
         exclude: vec![],
     })
+}
+fn length(kind: Kind) -> String {
+    match kind {
+        Boolean => 1,
+        Smallint => 2,
+        Integer | Real | Date => 4,
+        Bigint | Double | Timestamp | Timestamptz => 8,
+        Uuid => 16,
+        _ => -1,
+    }
+    .to_string()
+}
+fn key_columns(t: &Table) -> Result<Cell> {
+    let positions = t
+        .primary_key
+        .iter()
+        .map(|n| t.index(n).map(|i| i + 1))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Some(
+        serde_json::to_string(&positions).map_err(|_| Fault::internal())?,
+    ))
 }
 pub(super) fn format_type(oid: u32) -> Option<&'static str> {
     [
@@ -319,10 +352,20 @@ pub(super) async fn rows(session: &Session, table: &Table) -> Result<Vec<Arc<Row
                 s("11"),
                 s("b"),
                 s(category),
+                Some(
+                    match kind {
+                        TextArray => "25",
+                        SmallintArray => "21",
+                        _ => "0",
+                    }
+                    .to_string(),
+                ),
                 s("0"),
                 s("0"),
                 s("0"),
-                s("0"),
+                s("false"),
+                s("-1"),
+                Some(length(kind)),
             ]));
         }
     }
@@ -397,6 +440,7 @@ pub(super) async fn rows(session: &Session, table: &Table) -> Result<Vec<Arc<Row
                 s("true"),
                 s("false"),
                 s("true"),
+                key_columns(t)?,
             ])),
             "pg_constraint" => rows.push(Arc::new(vec![
                 Some((2000000 + i).to_string()),
@@ -411,6 +455,7 @@ pub(super) async fn rows(session: &Session, table: &Table) -> Result<Vec<Arc<Row
                 s("0"),
                 s("true"),
                 s("0"),
+                key_columns(t)?,
             ])),
             "pg_class" => {
                 for (oid, rel, kind, hasindex, am) in [
@@ -483,6 +528,7 @@ pub(super) async fn rows(session: &Session, table: &Table) -> Result<Vec<Arc<Row
                             s(""),
                             s("0"),
                             s("true"),
+                            Some(length(c.kind)),
                         ]));
                     } else if let Some(v) = &c.default {
                         rows.push(Arc::new(vec![

@@ -380,7 +380,7 @@ impl Session {
         };
         let dialect = PostgreSqlDialect {};
         use sqlparser::keywords::Keyword as Kw;
-        let tokens = Tokenizer::new(&dialect, &sql)
+        let mut tokens = Tokenizer::new(&dialect, &sql)
             .tokenize_with_location()
             .map_err(|_| Fault::syntax("invalid SQL token"))?;
         // A string of left-associative operators can build a deep tree without
@@ -388,6 +388,36 @@ impl Session {
         if tokens.len() > 32768 {
             return Err(Fault::too_large());
         }
+        // A client may already supply a final semicolon (pgx does for
+        // binary COPY). sqlparser treats *everything* after that terminator
+        // as inline TSV, including our synthetic newline or a second query.
+        // Keep one terminator and require a separate wire CopyData stream.
+        let terminator = tokens
+            .pop()
+            .filter(|t| t.token == Token::SemiColon)
+            .ok_or_else(|| Fault::syntax("expected end of SQL input"))?;
+        while tokens
+            .last()
+            .is_some_and(|t| matches!(t.token, Token::Whitespace(_) | Token::SemiColon))
+        {
+            tokens.pop();
+        }
+        let mut copy = false;
+        let mut stdin = false;
+        for token in &tokens {
+            match &token.token {
+                Token::Word(w) if w.keyword == Kw::COPY => copy = true,
+                Token::Word(w) if copy && w.keyword == Kw::STDIN => stdin = true,
+                Token::SemiColon if stdin => {
+                    return Err(Fault::unsupported(
+                        "COPY FROM STDIN must end the query and use wire data",
+                    ));
+                }
+                Token::SemiColon => copy = false,
+                _ => {}
+            }
+        }
+        tokens.push(terminator);
         let mut depth = 0_usize;
         let mut operators = 0;
         for token in &tokens {

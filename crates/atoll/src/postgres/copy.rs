@@ -72,7 +72,15 @@ fn binary(plan: &CopyPlan, mut src: &[u8]) -> Result<Vec<Arc<Row>>> {
         }
         rows.push(Arc::new(row));
     }
-    Err(malformed())
+    // The wire reader only calls this function after explicit CopyDone.
+    // pgx sends complete tuples followed directly by CopyDone, while libpq
+    // can also send the binary file trailer. Never accept a partial field,
+    // partial count or trailing bytes after the file trailer.
+    if src.is_empty() {
+        Ok(rows)
+    } else {
+        Err(malformed())
+    }
 }
 fn unescape(bytes: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(bytes.len());

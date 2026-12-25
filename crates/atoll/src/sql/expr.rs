@@ -452,7 +452,46 @@ fn builtin(name: &str, args: &[Cell], ctx: &Eval<'_>) -> Result<Cell> {
             "Atoll {} (PostgreSQL wire protocol)",
             env!("CARGO_PKG_VERSION")
         )),
-        "current_database" => Some(ctx.database.into()),
+        "array_record_value" | "array_record_number" => {
+            let field = if name == "array_record_value" {
+                "x"
+            } else {
+                "n"
+            };
+            if let Some(input) = first() {
+                let record = serde_json::from_str::<serde_json::Value>(input)
+                    .map_err(|_| Fault::internal())?;
+                match record.get(field) {
+                    Some(serde_json::Value::Null) => None,
+                    Some(n) if n.is_i64() => Some(n.to_string()),
+                    _ => return Err(Fault::new("42804", "expected expanded array record")),
+                }
+            } else {
+                None
+            }
+        }
+        "current_database" | "current_catalog" => Some(ctx.database.into()),
+        "regclass" => match first() {
+            None => None,
+            Some(s) if s.parse::<u32>().is_ok() => Some(s.to_owned()),
+            Some(s) => {
+                let id = match s.strip_prefix("pg_catalog.").unwrap_or(s) {
+                    "pg_class" => Some("1259".into()),
+                    "pg_attribute" => Some("1249".into()),
+                    "pg_type" => Some("1247".into()),
+                    _ => ctx
+                        .relations
+                        .get("atoll_definitions")
+                        .into_iter()
+                        .flatten()
+                        .find(|row| {
+                            row[1].as_deref() == Some(s.strip_prefix("public.").unwrap_or(s))
+                        })
+                        .and_then(|row| row[0].clone()),
+                };
+                Some(id.ok_or_else(Fault::unknown_table)?)
+            }
+        },
         "current_user" | "session_user" | "user" => Some(ctx.user.into()),
         "current_schema" => Some("public".into()),
         "format_type" => first()
@@ -775,6 +814,16 @@ impl Binder {
                 format: None,
                 ..
             } => {
+                if matches!(
+                    data_type.to_string().to_ascii_lowercase().as_str(),
+                    "regclass" | "pg_catalog.regclass"
+                ) {
+                    self.definitions = true;
+                    return Ok(Term::new(
+                        Integer,
+                        Op::Call("regclass".into(), vec![self.bind(expr, Some(Text))?]),
+                    ));
+                }
                 let kind = sql_type(data_type)?;
                 Ok(self.bind(expr, Some(kind))?.cast(kind))
             }
@@ -828,13 +877,39 @@ impl Binder {
                         self.bind(right, Some(Text))?,
                         Boolean,
                     ),
-                    Bin::PGCustomBinaryOperator(parts) if parts == &["pg_catalog", "~"] => {
-                        let a = self.bind(left, Some(Text))?;
-                        let b = self.bind(right, Some(Text))?;
-                        return Ok(Term::new(
-                            Boolean,
-                            Op::Binary(Bin::PGRegexMatch, Box::new(a), Box::new(b)),
-                        ));
+                    Bin::PGCustomBinaryOperator(parts)
+                        if parts.len() == 2 && parts[0] == "pg_catalog" =>
+                    {
+                        let symbol = parts[1].as_str();
+                        if matches!(symbol, "~~" | "!~~" | "~~*" | "!~~*") {
+                            return Ok(Term::new(
+                                Boolean,
+                                Op::Like(
+                                    Box::new(self.bind(left, Some(Text))?),
+                                    Box::new(self.bind(right, Some(Text))?),
+                                    symbol.ends_with('*'),
+                                    symbol.starts_with('!'),
+                                ),
+                            ));
+                        }
+                        let (op, a, b) = match symbol {
+                            "=" | "<>" => {
+                                let (a, b) = self.pair(left, right, None)?;
+                                (if symbol == "=" { Bin::Eq } else { Bin::NotEq }, a, b)
+                            }
+                            "~" | "!~" | "~*" | "!~*" => (
+                                match symbol {
+                                    "~" => Bin::PGRegexMatch,
+                                    "!~" => Bin::PGRegexNotMatch,
+                                    "~*" => Bin::PGRegexIMatch,
+                                    _ => Bin::PGRegexNotIMatch,
+                                },
+                                self.bind(left, Some(Text))?,
+                                self.bind(right, Some(Text))?,
+                            ),
+                            _ => return Err(Fault::unsupported("catalog operator")),
+                        };
+                        return Ok(Term::new(Boolean, Op::Binary(op, Box::new(a), Box::new(b))));
                     }
                     Bin::Arrow | Bin::LongArrow => {
                         let json = self.bind(left, Some(Jsonb))?;
@@ -981,6 +1056,18 @@ impl Binder {
                 Ok(Term::new(kind, Op::Case(branches, Box::new(otherwise))))
             }
             Expr::CompoundFieldAccess { root, access_chain } => {
+                if let [ast::AccessExpr::Dot(Expr::Identifier(field))] = access_chain.as_slice() {
+                    let term = self.bind(root, None)?;
+                    if term.kind != Jsonb {
+                        return Err(Fault::new("42804", "expected expanded array record"));
+                    }
+                    let (kind, access) = match ident(field).as_str() {
+                        "n" => (Integer, "array_record_number"),
+                        "x" => (Smallint, "array_record_value"),
+                        _ => return Err(Fault::new("42703", "unknown array record field")),
+                    };
+                    return Ok(Term::new(kind, Op::Call(access.into(), vec![term])));
+                }
                 let [ast::AccessExpr::Subscript(ast::Subscript::Index { index })] =
                     access_chain.as_slice()
                 else {
@@ -1106,8 +1193,8 @@ impl Binder {
         let mut args = vec![];
         let kind = match (name.as_str(), values.len()) {
             (
-                "version" | "current_database" | "current_schema" | "current_user" | "session_user"
-                | "user",
+                "version" | "current_database" | "current_catalog" | "current_schema"
+                | "current_user" | "session_user" | "user",
                 0,
             ) => Text,
             ("pg_table_is_visible" | "pg_get_userbyid", 1) => {

@@ -30,3 +30,4 @@ clients/python/build/
 
 /web/node_modules/
 /web/.results/
+/tests/node-pg/node_modules/

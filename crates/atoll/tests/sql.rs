@@ -42,6 +42,28 @@ async fn typed_plans_optimistic_transactions_and_relational_operators() {
     let mut s = Session::new(db.clone(), Role::Writer, 1, "atoll");
     let mut s2 = Session::new(db.clone(), Role::Writer, 2, "atoll");
     let mut reader = Session::new(db.clone(), Role::Reader, 3, "atoll");
+    let ranked = execute(
+        &mut s,
+        "SELECT team,score,pos,ranking,compact FROM (
+        SELECT team,score,row_number() OVER (PARTITION BY team ORDER BY score DESC,seq) AS pos,
+          rank() OVER (PARTITION BY team ORDER BY score DESC) AS ranking,
+          dense_rank() OVER (PARTITION BY team ORDER BY score DESC) AS compact
+        FROM (VALUES ('a',2,5),('a',1,5),('b',3,7),('a',5,4),('a',6,9)) AS raw(team,seq,score)
+        WHERE score < $1
+    ) ranked ORDER BY team, pos",
+        &data(&["9"]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        ranked.rows,
+        [
+            data(&["a", "5", "1", "1", "1"]),
+            data(&["a", "5", "2", "1", "1"]),
+            data(&["a", "4", "3", "3", "2"]),
+            data(&["b", "7", "1", "1", "1"])
+        ]
+    );
     let ddl = "CREATE TABLE carts (id bigint PRIMARY KEY, region text NOT NULL, amount numeric DEFAULT 0, active bool DEFAULT true, meta jsonb)";
     execute(&mut s, "BEGIN", &[]).await.unwrap();
     execute(&mut s, ddl, &[]).await.unwrap();
@@ -172,4 +194,27 @@ async fn typed_plans_optimistic_transactions_and_relational_operators() {
     while let Some(job) = jobs.join_next().await {
         job.unwrap().unwrap();
     }
+}
+
+#[test]
+fn copy_accepts_one_terminator_without_swallowing_inline_data() {
+    for sql in [
+        "COPY example (id) FROM STDIN BINARY;",
+        "COPY example (id) FROM STDIN BINARY; -- end\n",
+        "COPY example (id) FROM STDIN WITH (FORMAT BINARY)",
+    ] {
+        let statements = Session::parse(sql).unwrap();
+        assert!(
+            matches!(&statements[..], [sqlparser::ast::Statement::Copy{values,..}] if values.is_empty())
+        );
+    }
+    assert!(Session::parse("COPY example FROM STDIN; SELECT 1").is_err());
+    assert!(Session::parse("COPY example FROM STDIN;\n1\t2\n").is_err());
+    assert_eq!(
+        Session::parse("SELECT 'copy;'; SELECT 'stdin' -- ;")
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(Session::parse("  ; -- empty").unwrap().is_empty());
 }

@@ -1,4 +1,5 @@
 """Exercise independent PostgreSQL v3 clients. Run against a disposable node."""
+
 import asyncio
 import datetime as dt
 import decimal
@@ -16,8 +17,18 @@ from psycopg.types.json import Jsonb
 def psql():
     def run(sql, **env):
         return subprocess.run(
-            ["psql", "-X", "-A" if sql.startswith("\\") else "-tA", "-v", "ON_ERROR_STOP=1", "-c", sql],
-            capture_output=True, text=True, timeout=10,
+            [
+                "psql",
+                "-X",
+                "-A" if sql.startswith("\\") else "-tA",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-c",
+                sql,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
             env={**os.environ, **env},
         )
 
@@ -27,9 +38,17 @@ def psql():
     assert run("select 1", PGPASSWORD="invalid").returncode != 0
     tables = run(r"\dt")
     assert tables.returncode == 0 and "orders" in tables.stdout, tables.stderr
-    for command, expected in [(r"\d orders", "orders_pkey"), (r"\l", "atoll"), (r"\du", "reader")]:
+    for command, expected in [
+        (r"\d orders", "orders_pkey"),
+        (r"\l", "atoll"),
+        (r"\du", "reader"),
+    ]:
         result = run(command)
-        assert result.returncode == 0 and expected in result.stdout, (command, result.stderr, result.stdout)
+        assert result.returncode == 0 and expected in result.stdout, (
+            command,
+            result.stderr,
+            result.stdout,
+        )
     simple = run("TABLE orders LIMIT 0")
     assert simple.returncode == 0, simple.stderr
     print("psql verified TLS, SCRAM-PLUS, rejection cases, relation listing and TABLE")
@@ -43,17 +62,30 @@ def psycopg_checks():
             meta jsonb, raw bytea, active boolean, label text)""")
         for binary in [True, False]:
             arrays = (["a,b", "null", "🍎", None], [-123, 32767, None])
-            result = con.execute("SELECT %s::text[], %s::smallint[]", arrays, binary=binary).fetchone()
+            result = con.execute(
+                "SELECT %s::text[], %s::smallint[]", arrays, binary=binary
+            ).fetchone()
             assert result == arrays, result
         code = uuid.uuid4()
         price = decimal.Decimal("1234567890.0125")
         now = dt.datetime.now(dt.timezone.utc)
         for binary in [True, False]:
             n = 9007199254740993 + int(binary)
-            values = (n, code, price, now, Jsonb({"region": "日本"}), b"\x00\xff", False, "a,b")
+            values = (
+                n,
+                code,
+                price,
+                now,
+                Jsonb({"region": "日本"}),
+                b"\x00\xff",
+                False,
+                "a,b",
+            )
             out = con.execute(
                 "INSERT INTO pgclient VALUES(%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
-                values, prepare=True, binary=binary
+                values,
+                prepare=True,
+                binary=binary,
             ).fetchone()
             assert out == (*values[:4], values[4].obj, *values[5:]), out
         with con.pipeline():
@@ -64,19 +96,41 @@ def psycopg_checks():
             with cur.copy("COPY pgclient (id,label) FROM STDIN") as cp:
                 cp.write_row((10, "tab\tand\nnewline"))
                 cp.write_row((11, None))
-            with cur.copy("COPY pgclient (id,label) FROM STDIN WITH (FORMAT CSV, HEADER)") as cp:
+            with cur.copy(
+                "COPY pgclient (id,label) FROM STDIN WITH (FORMAT CSV, HEADER)"
+            ) as cp:
                 cp.write(b'id,label\r\n12,"a,b"\r\n13,""\r\n14,"two')
                 cp.write(b'""lines\nhere"\r\n')
-            with cur.copy("COPY (SELECT id,label FROM pgclient WHERE id<20 ORDER BY id) TO STDOUT WITH (FORMAT CSV, HEADER)") as cp:
+            with cur.copy(
+                "COPY (SELECT id,label FROM pgclient WHERE id<20 ORDER BY id) TO STDOUT WITH (FORMAT CSV, HEADER)"
+            ) as cp:
                 raw = b"".join(bytes(chunk) for chunk in cp)
-            assert raw == b'id,label\n10,"tab\tand\nnewline"\n11,\n12,"a,b"\n13,""\n14,"two""lines\nhere"\n', raw
-            with cur.copy("COPY pgclient (id,label) TO STDOUT WITH (FORMAT BINARY)") as cp:
+            assert (
+                raw
+                == b'id,label\n10,"tab\tand\nnewline"\n11,\n12,"a,b"\n13,""\n14,"two""lines\nhere"\n'
+            ), raw
+            with cur.copy(
+                "COPY pgclient (id,label) TO STDOUT WITH (FORMAT BINARY)"
+            ) as cp:
                 blob = b"".join(bytes(chunk) for chunk in cp)
             assert blob.startswith(b"PGCOPY\n\xff\r\n\0") and blob.endswith(b"\xff\xff")
             cur.execute("DELETE FROM pgclient")
-            with cur.copy("COPY pgclient (id,label) FROM STDIN WITH (FORMAT BINARY)") as cp:
+            for invalid in (blob[:-1], blob[:-3], blob + b"X"):
+                try:
+                    with cur.copy(
+                        "COPY pgclient (id,label) FROM STDIN WITH (FORMAT BINARY)"
+                    ) as cp:
+                        cp.write(invalid)
+                except psycopg.DataError:
+                    pass
+                else:
+                    raise AssertionError("invalid binary COPY succeeded")
+                assert cur.execute("select count(*) from pgclient").fetchone() == (0,)
+            with cur.copy(
+                "COPY pgclient (id,label) FROM STDIN WITH (FORMAT BINARY)"
+            ) as cp:
                 for i in range(0, len(blob), 3):
-                    cp.write(blob[i:i + 3])
+                    cp.write(blob[i : i + 3])
             assert cur.execute("select count(*) from pgclient").fetchone() == (7,)
             try:
                 with cur.copy("COPY pgclient (id,label) FROM STDIN") as cp:
@@ -85,8 +139,15 @@ def psycopg_checks():
                 pass
             else:
                 raise AssertionError("malformed COPY unexpectedly succeeded")
-            assert cur.execute("select count(*) from pgclient where id=22").fetchone() == (0,)
-        for operator, count in [("UNION ALL", 14), ("UNION", 7), ("EXCEPT", 0), ("INTERSECT", 7)]:
+            assert cur.execute(
+                "select count(*) from pgclient where id=22"
+            ).fetchone() == (0,)
+        for operator, count in [
+            ("UNION ALL", 14),
+            ("UNION", 7),
+            ("EXCEPT", 0),
+            ("INTERSECT", 7),
+        ]:
             query = "SELECT id FROM pgclient " + operator + " SELECT id FROM pgclient"
             assert len(con.execute(query).fetchall()) == count
         assert con.execute("""SELECT count(*) FROM pgclient a WHERE EXISTS
@@ -110,7 +171,9 @@ def psycopg_checks():
             raise AssertionError("timeout missing")
         con.execute("SET statement_timeout = 0")
         con.execute("DROP TABLE pgclient")
-    print("psycopg verified prepared types, pipelining, atomic text/CSV/binary COPY, savepoints and timeouts")
+    print(
+        "psycopg verified prepared types, pipelining, atomic text/CSV/binary COPY, savepoints and timeouts"
+    )
 
 
 async def asyncpg_checks():
@@ -119,25 +182,35 @@ async def asyncpg_checks():
     other = await asyncpg.connect(ssl=tls, timeout=6)
     try:
         await con.execute("DROP TABLE IF EXISTS stream_test")
-        await con.execute("CREATE TABLE stream_test (id bigint primary key, label text)")
+        await con.execute(
+            "CREATE TABLE stream_test (id bigint primary key, label text)"
+        )
         result = await con.copy_records_to_table(
-            "stream_test", records=[(i, f"Row {i}") for i in range(20)],
-            columns=["id", "label"]
+            "stream_test",
+            records=[(i, f"Row {i}") for i in range(20)],
+            columns=["id", "label"],
         )
         assert result == "COPY 20", result
         async with con.transaction():
-            labels = [r[0] async for r in con.cursor(
-                "SELECT label FROM stream_test WHERE id >= $1 ORDER BY id", 7, prefetch=4
-            )]
+            labels = [
+                r[0]
+                async for r in con.cursor(
+                    "SELECT label FROM stream_test WHERE id >= $1 ORDER BY id",
+                    7,
+                    prefetch=4,
+                )
+            ]
             assert labels == [f"Row {i}" for i in range(7, 20)], labels
         assert await con.fetchval("SELECT max(id) FROM stream_test") == 19
         data = io.BytesIO()
         await con.copy_from_table("stream_test", output=data, format="csv")
         assert len(data.getvalue().splitlines()) == 20
         notified = asyncio.Event()
+
         def receive(_con, _pid, channel, payload):
             if channel == "demo" and payload == "committed":
                 notified.set()
+
         await con.add_listener("demo", receive)
         async with other.transaction():
             await other.execute("NOTIFY demo, 'committed'")
@@ -154,7 +227,9 @@ async def asyncpg_checks():
         await con.execute("DROP TABLE stream_test")
     finally:
         await asyncio.gather(con.close(), other.close())
-    print("asyncpg verified binary COPY, suspended portals, transaction-scoped notification and CancelRequest")
+    print(
+        "asyncpg verified binary COPY, suspended portals, transaction-scoped notification and CancelRequest"
+    )
 
 
 if __name__ == "__main__":

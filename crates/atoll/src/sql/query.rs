@@ -1,3 +1,4 @@
+mod projection;
 use super::expr::{Binder, Op};
 use super::*;
 use crate::{
@@ -21,6 +22,7 @@ struct Compound {
 }
 pub(super) struct Select {
     set: Option<Compound>,
+    calculated: projection::Computed,
     sources: Vec<Source>,
     nested: Vec<Arc<Table>>,
     definitions: bool,
@@ -36,6 +38,7 @@ pub(super) struct Select {
     values: Vec<Vec<Term>>,
 }
 struct Source {
+    derived: Option<Box<Select>>,
     table: Arc<Table>,
     outer: bool,
     condition: Option<Term>,
@@ -73,6 +76,73 @@ pub(super) fn source_name(factor: &TableFactor) -> Result<(String, String)> {
         _ => Err(Fault::unsupported("table source")),
     }
 }
+async fn source(
+    session: &Session,
+    b: &mut Binder,
+    factor: &TableFactor,
+    aliases: &mut HashSet<String>,
+) -> Result<Source> {
+    let (alias, table, derived) = if let TableFactor::Derived {
+        lateral: false,
+        subquery,
+        alias,
+    } = factor
+    {
+        let mut inner = Binder {
+            params: b.params.clone(),
+            ..Binder::default()
+        };
+        let (plan, fields) = Box::pin(Select::bind(session, subquery, &mut inner)).await?;
+        b.params = inner.params;
+        let name = alias
+            .as_ref()
+            .map(|a| ident(&a.name))
+            .unwrap_or_else(|| format!("*select*{}", aliases.len()));
+        let renames = alias
+            .as_ref()
+            .map(|a| a.columns.as_slice())
+            .unwrap_or_default();
+        if renames.len() > fields.len() || renames.iter().any(|arg| arg.data_type.is_some()) {
+            return Err(Fault::syntax("invalid derived table aliases"));
+        }
+        let columns = fields
+            .into_iter()
+            .enumerate()
+            .map(|(i, field)| crate::schema::Column {
+                name: renames
+                    .get(i)
+                    .map(|arg| ident(&arg.name))
+                    .unwrap_or(field.name),
+                kind: field.kind,
+                nullable: true,
+                default: None,
+            })
+            .collect();
+        let table = Table {
+            name: name.clone(),
+            columns,
+            primary_key: vec![],
+            shards: 1,
+            shard_by: None,
+            exclude: vec![],
+        };
+        (name, Arc::new(table), Some(Box::new(plan)))
+    } else {
+        let (name, alias) = source_name(factor)?;
+        (alias, session.schema(&name).await?, None)
+    };
+    if !aliases.insert(alias.clone()) {
+        return Err(Fault::new("42712", "duplicate source alias"));
+    }
+    b.add(&table, &alias);
+    Ok(Source {
+        table,
+        derived,
+        outer: false,
+        condition: None,
+    })
+}
+
 fn ordinal(e: &Expr, columns: &Output) -> Result<Option<Term>> {
     if let Expr::Value(v) = e
         && let ast::Value::Number(n, _) = &v.value
@@ -122,6 +192,7 @@ impl Select {
             super::subquery::preload(session, q, b).await?;
         }
         let mut set = None;
+        let mut calculated = projection::Computed::default();
         let (limit, offset) = match &q.limit_clause {
             None => (None, None),
             Some(LimitClause::LimitOffset {
@@ -219,24 +290,9 @@ impl Select {
                 }
                 let mut aliases = HashSet::new();
                 for from in &s.from {
-                    let (name, alias) = source_name(&from.relation)?;
-                    if !aliases.insert(alias.clone()) {
-                        return Err(Fault::new("42712", "duplicate source alias"));
-                    }
-                    let table = session.schema(&name).await?;
-                    b.add(&table, &alias);
-                    sources.push(Source {
-                        table,
-                        outer: false,
-                        condition: None,
-                    });
+                    sources.push(source(session, b, &from.relation, &mut aliases).await?);
                     for join in &from.joins {
-                        let (name, alias) = source_name(&join.relation)?;
-                        if !aliases.insert(alias.clone()) {
-                            return Err(Fault::new("42712", "duplicate source alias"));
-                        }
-                        let table = session.schema(&name).await?;
-                        b.add(&table, &alias);
+                        let mut input = source(session, b, &join.relation, &mut aliases).await?;
                         let (outer, condition) = match &join.join_operator {
                             JoinOperator::Inner(c)
                             | JoinOperator::Join(c)
@@ -249,17 +305,15 @@ impl Select {
                             JoinConstraint::On(e) => b.predicate(Some(e))?,
                             _ => return Err(Fault::unsupported("use JOIN ... ON")),
                         };
-                        sources.push(Source {
-                            table,
-                            outer,
-                            condition,
-                        });
+                        input.outer = outer;
+                        input.condition = condition;
+                        sources.push(input);
                     }
                 }
                 if sources.len() > 16 {
                     return Err(Fault::too_large());
                 }
-                let projection = b.project(&s.projection)?;
+                let projection = calculated.bind(b, &s.projection)?;
                 let selection = b.predicate(s.selection.as_ref())?;
                 let GroupByExpr::Expressions(group, modifiers) = &s.group_by else {
                     return Err(Fault::unsupported("GROUP BY ALL"));
@@ -371,6 +425,11 @@ impl Select {
                 .chain(having.iter())
         };
         let aggregate = !by.is_empty() || having.is_some() || exprs().any(Term::aggregate);
+        if aggregate && calculated.active() {
+            return Err(Fault::unsupported(
+                "use a derived table for aggregate window inputs",
+            ));
+        }
         if aggregate && exprs().any(|e| !e.grouped(&by)) {
             return Err(Fault::new("42803", "column must be grouped or aggregated"));
         }
@@ -378,6 +437,7 @@ impl Select {
         Ok((
             Self {
                 set,
+                calculated,
                 sources,
                 nested: b.known.values().cloned().collect(),
                 definitions: b.definitions,
@@ -395,23 +455,23 @@ impl Select {
             fields,
         ))
     }
-    fn compare(&self, a: &Row, b: &Row) -> Ordering {
-        for ((l, r), order) in a.iter().zip(b).zip(&self.orders) {
-            let result = match (l, r) {
-                (Some(x), Some(y)) => {
-                    let cmp = order.value.kind.compare(x, y);
-                    if order.ascending { cmp } else { cmp.reverse() }
-                }
-                (None, None) => Ordering::Equal,
-                _ if l.is_none() == order.nulls_first => Ordering::Less,
-                _ => Ordering::Greater,
-            };
-            if result != Ordering::Equal {
-                return result;
+}
+fn compare(orders: &[Order], a: &Row, b: &Row) -> Ordering {
+    for ((l, r), order) in a.iter().zip(b).zip(orders) {
+        let result = match (l, r) {
+            (Some(x), Some(y)) => {
+                let cmp = order.value.kind.compare(x, y);
+                if order.ascending { cmp } else { cmp.reverse() }
             }
+            (None, None) => Ordering::Equal,
+            _ if l.is_none() == order.nulls_first => Ordering::Less,
+            _ => Ordering::Greater,
+        };
+        if result != Ordering::Equal {
+            return result;
         }
-        Ordering::Equal
     }
+    Ordering::Equal
 }
 fn window(term: Option<&Term>, ctx: &Eval<'_>, default: usize) -> Result<usize> {
     let value = term.map(|t| t.eval(ctx, &[], None)).transpose()?.flatten();
@@ -503,7 +563,16 @@ impl Session {
         ctx: &Eval<'_>,
         fields: &[Field],
     ) -> Result<QueryResult> {
-        let mut observations = Cursor::new();
+        self.query_inner(plan, ctx, fields, &mut Cursor::new())
+            .await
+    }
+    async fn query_inner(
+        &mut self,
+        plan: &Select,
+        ctx: &Eval<'_>,
+        fields: &[Field],
+        observations: &mut Cursor,
+    ) -> Result<QueryResult> {
         let mut settings = ctx.clone();
         if plan.definitions {
             settings.relations.insert(
@@ -534,34 +603,46 @@ impl Session {
         {
             condition.filters(ctx, &mut filter)?
         }
-        let can_limit = !plan.aggregate
+        let can_limit = !plan.calculated.active()
+            && !plan.aggregate
             && plan.sources.len() == 1
             && plan.orders.is_empty()
             && !plan.distinct
             && plan.selection.is_none();
         let mut rows = Vec::new();
         for (i, source) in plan.sources.iter().enumerate() {
-            let parts = self
-                .view(
-                    source.table.clone(),
-                    filter.clone(),
-                    if can_limit {
-                        limit.saturating_add(offset)
-                    } else {
-                        usize::MAX
-                    },
-                )
-                .await?;
             let mut right = Vec::new();
-            for p in parts {
-                if catalog::schema(&source.table.name).is_none()
-                    && observations
-                        .insert(p.group, p.revision)
-                        .is_some_and(|v| v != p.revision)
-                {
-                    return Err(Fault::conflict());
+            if let Some(derived) = &source.derived {
+                let fields = derived
+                    .projection
+                    .iter()
+                    .map(|(f, _)| f.clone())
+                    .collect::<Vec<_>>();
+                let result =
+                    Box::pin(self.query_inner(derived, ctx, &fields, observations)).await?;
+                right.extend(result.rows.into_iter().map(Arc::new));
+            } else {
+                let parts = self
+                    .view(
+                        source.table.clone(),
+                        filter.clone(),
+                        if can_limit {
+                            limit.saturating_add(offset)
+                        } else {
+                            usize::MAX
+                        },
+                    )
+                    .await?;
+                for p in parts {
+                    if catalog::schema(&source.table.name).is_none()
+                        && observations
+                            .insert(p.group, p.revision)
+                            .is_some_and(|v| v != p.revision)
+                    {
+                        return Err(Fault::conflict());
+                    }
+                    right.extend(p.rows);
                 }
-                right.extend(p.rows);
             }
             if i == 0 {
                 rows = right;
@@ -600,10 +681,10 @@ impl Session {
             rows = joined;
         }
         if let Some(combined) = &plan.set {
-            let l = Box::pin(self.query(&combined.left, ctx, fields))
+            let l = Box::pin(self.query_inner(&combined.left, ctx, fields, observations))
                 .await?
                 .rows;
-            let r = Box::pin(self.query(&combined.right, ctx, fields))
+            let r = Box::pin(self.query_inner(&combined.right, ctx, fields, observations))
                 .await?
                 .rows;
             use ast::SetOperator;
@@ -662,6 +743,18 @@ impl Session {
                 }
             }
         }
+        if plan.calculated.active() {
+            if let Some(selection) = &plan.selection {
+                let mut accepted = Vec::new();
+                for row in rows {
+                    if selection.test(ctx, &row)? {
+                        accepted.push(row);
+                    }
+                }
+                rows = accepted;
+            }
+            plan.calculated.evaluate(ctx, &mut rows)?;
+        }
         let mut groups = HashMap::<Row, Vec<Arc<Row>>>::new();
         if plan.aggregate && plan.by.is_empty() {
             groups.insert(vec![], vec![]);
@@ -699,7 +792,8 @@ impl Session {
             if i % 512 == 0 {
                 tokio::task::yield_now().await;
             }
-            if let Some(condition) = &plan.selection
+            if !plan.calculated.active()
+                && let Some(condition) = &plan.selection
                 && !condition.test(ctx, &row)?
             {
                 continue;
@@ -720,7 +814,7 @@ impl Session {
             emit(first, Some(group))?;
         }
         if !plan.orders.is_empty() {
-            results.sort_by(|a, b| plan.compare(&a.1, &b.1));
+            results.sort_by(|a, b| compare(&plan.orders, &a.1, &b.1));
         }
         let rows = results
             .into_iter()
