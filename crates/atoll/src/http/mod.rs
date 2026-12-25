@@ -117,6 +117,7 @@ fn router(app: App) -> Router {
         .route("/v1/transaction", post(transaction))
         .route("/v1/changes/{table}", get(feed::changes))
         .route("/v1/admin/backup", post(backup))
+        .route("/v1/admin/checksums", post(checksums))
         .route("/v1/admin/checkpoint", post(checkpoint))
         .route("/v1/admin/transfer", post(transfer))
         .route_layer(middleware::from_fn_with_state(app.clone(), authorize))
@@ -195,6 +196,27 @@ async fn backup(
     let manifest = app.db.backup(req.groups).await?;
     tracing::info!(operation="backup",backup=%manifest.backup,"backup completed on local storage");
     Ok(Json(manifest))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VerifyTable {
+    table: String,
+    #[serde(default)]
+    groups: Vec<u64>,
+}
+async fn checksums(State(app): State<App>, Json(req): Json<VerifyTable>) -> Result<Json<Value>> {
+    let guard = app
+        .backup
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Fault::overloaded())?;
+    let rows = tokio::spawn(async move {
+        let _guard = guard;
+        app.db.checksums(&req.table, &req.groups).await
+    })
+    .await
+    .map_err(|_| Fault::internal())??;
+    Ok(Json(json!({"algorithm":"atoll-rows-v1","groups":rows})))
 }
 async fn checkpoint(State(app): State<App>) -> Result<Json<Value>> {
     let indices = app.db.checkpoint().await?;

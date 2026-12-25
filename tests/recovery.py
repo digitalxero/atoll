@@ -17,6 +17,13 @@ def run():
         previous_password = db.auth(1)["reader"]
         db.request(2, "/v1/admin/backup", {}, role="writer", expected=403)
         db.request(1, "/v1/admin/backup", {"groups":[restricted]}, expected=403)
+        db.request(2, "/v1/admin/checksums", {"table":"orders"}, role="writer", expected=403)
+        db.request(1, "/v1/admin/checksums", {"table":"orders","groups":[restricted]}, expected=403)
+        db.request(2, "/v1/admin/checksums", {"table":"orders","groups":[restricted,restricted]}, expected=400)
+        snapshot=json.loads(cli("--home",db.home(2),"checksums","orders").stdout)
+        assert all(r["rows"]==int(r["group"]==restricted) for r in snapshot["groups"])
+        assert snapshot==db.request(3,"/v1/admin/checksums",{"table":"orders"})
+        assert marker not in str(snapshot)
         description = json.loads(cli("--home",db.home(2),"backup").stdout)
         directory = db.home(2)/"backups"/description["backup"]
         manifest = directory/"manifest.json"
@@ -51,6 +58,9 @@ def run():
             assert db.request(i,"/v1/sql",{"sql":"SELECT * FROM project"})["rows"] == [["6","atoll"]]
             rows = db.request(i,"/v1/scan", {"table":"orders"})["rows"]
             assert (marker in str(rows)) == (i in (2,3))
+        verified=db.request(2,"/v1/admin/checksums",{"table":"orders"})
+        assert all(g["revision"]==1 for g in verified["groups"])
+        assert [{**g,"revision":1} for g in snapshot["groups"]]==verified["groups"]
         db.request(3,"/v1/sql",{"sql":"UPDATE project SET name='resumed' WHERE id=6"})
         assert db.request(2,"/v1/scan",{"table":"project"})["rows"][0]["name"]=="resumed"
         refused=cli("--home",db.home(1),"restore","--from",directory,check=False)

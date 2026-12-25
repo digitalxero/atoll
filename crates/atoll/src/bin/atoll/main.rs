@@ -151,6 +151,12 @@ enum Command {
         #[arg(long, required = true)]
         from: Vec<PathBuf>,
     },
+    /// Compute SHA-256 row digests per authorized group for replica comparison.
+    Checksums {
+        table: String,
+        #[arg(long)]
+        group: Vec<u64>,
+    },
     /// Persist an applied checkpoint and compact each local group's log.
     Checkpoint,
     /// Request a leadership transfer to another voter.
@@ -331,6 +337,9 @@ async fn main() -> Result<()> {
         Command::Restore { from } => {
             let staged = atoll::engine::backup::stage(&Node::load(&home)?, &from)?;
             print(serde_json::json!({"groups":staged}))?;
+        }
+        Command::Checksums { table, group } => {
+            print(client(&home, true)?.checksums(&table, &group).await?)?
         }
         Command::Checkpoint => print(client(&home, true)?.checkpoint().await?)?,
         Command::Transfer { group, to } => print(client(&home, true)?.transfer(group, to).await?)?,

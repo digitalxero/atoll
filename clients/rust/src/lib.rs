@@ -284,6 +284,14 @@ impl Client {
         )
         .await
     }
+    /// Compare the same table at matching revisions on authorized peers.
+    pub async fn checksums(&self, table: &str, groups: &[u64]) -> Result<Value> {
+        self.send(
+            self.request(reqwest::Method::POST, "/v1/admin/checksums")
+                .json(&serde_json::json!({"table":table,"groups":groups})),
+        )
+        .await
+    }
     pub async fn checkpoint(&self) -> Result<Value> {
         self.send(self.request(reqwest::Method::POST, "/v1/admin/checkpoint"))
             .await

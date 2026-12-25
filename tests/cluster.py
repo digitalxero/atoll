@@ -118,12 +118,12 @@ class Cluster:
             self.start(i)
         self.wait_ready()
 
-    def wait_ready(self):
+    def wait_ready(self, timeout=20):
         for i in self.ids:
             def ready():
                 self.alive(i)
                 return self.request(i, "/health/ready", role=None, expected=None)[0] == 200
-            eventually(ready)
+            eventually(ready,timeout)
 
     def stop_all(self):
         errors = []
@@ -136,10 +136,10 @@ class Cluster:
             raise errors[0]
 
     def request(self, i, path, body=None, *, role="admin", expected=200, token=None,
-                headers=None, source=None):
+                headers=None, source=None, timeout=7):
         context = ssl.create_default_context(cafile=self.home(i)/"ca.pem")
         port = self.port + 100*(i-1) + 11
-        conn = http.client.HTTPSConnection("127.0.0.1", port, timeout=7, context=context,
+        conn = http.client.HTTPSConnection("127.0.0.1", port, timeout=timeout, context=context,
                                           source_address=(source, 0) if source else None)
         try:
             extra = dict(headers or {})

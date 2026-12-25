@@ -1,6 +1,7 @@
 //! Public database operations. Every path, including SQL and changefeeds, uses
 //! these placement and quorum checks. A peer can only address groups it hosts.
 pub mod backup;
+pub mod checksum;
 mod replica;
 pub mod state;
 mod store;

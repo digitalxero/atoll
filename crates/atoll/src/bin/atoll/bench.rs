@@ -98,7 +98,9 @@ pub(super) async fn run(home: &Path, options: Options) -> Result<()> {
                 };
                 let mode = if insert { Mode::Insert } else { Mode::Upsert };
                 if pipeline == 1 {
-                    let receipt = client.write("kv", mode, &rows(first)).await?;
+                    let key = Uuid::new_v4();
+                    let receipt = client.write_with_id("kv", mode, &rows(first), key).await?;
+                    ensure!(receipt.id == key, "mismatched receipt");
                     ensure!(receipt.affected == batch as u64, "incorrect write count");
                 } else {
                     let writes = (0..pipeline)
@@ -129,12 +131,15 @@ pub(super) async fn run(home: &Path, options: Options) -> Result<()> {
                 count += batch * pipeline;
                 times.push(begin.elapsed().as_micros() as u64);
             }
-            Ok::<_, anyhow::Error>(times)
+            Ok::<_, anyhow::Error>((bucket, times))
         });
     }
     let mut times = Vec::new();
+    let mut buckets = std::collections::BTreeMap::new();
     while let Some(result) = jobs.join_next().await {
-        times.extend(result??);
+        let (bucket, measurements) = result??;
+        buckets.insert(bucket, measurements.len());
+        times.extend(measurements);
     }
     let elapsed = start.elapsed().as_secs_f64();
     ensure!(!times.is_empty(), "no commits");
@@ -144,7 +149,7 @@ pub(super) async fn run(home: &Path, options: Options) -> Result<()> {
     print(json!({
         "transport":"https/json", "peers":clients.len(), "workers":workers,
         "rows_per_transaction":batch, "transactions_per_request":pipeline,
-        "requests":times.len(), "mode":if insert{"insert"}else{"upsert"},
+        "requests":times.len(),"bucket_requests":buckets, "mode":if insert{"insert"}else{"upsert"},
         "seconds":elapsed, "acknowledged_rows":commits*batch, "commits":commits,
         "rows_per_second":(commits*batch) as f64/elapsed,
         "transactions_per_second":commits as f64/elapsed,
