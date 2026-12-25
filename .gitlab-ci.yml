@@ -107,6 +107,12 @@ site:check:
     - npm --prefix web run format:check
     - npm --prefix web run verify
     - npm --prefix web run site
+    - |
+      if [ -n "${ATOLL_SITE_RELEASE:-}" ]; then
+        git fetch --tags origin
+        git merge-base --is-ancestor "refs/tags/$ATOLL_SITE_RELEASE" "$CI_COMMIT_SHA"
+        test "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)" = "$ATOLL_SITE_RELEASE"
+      fi
     - node web/tests/site.mjs
     - ATOLL_BIN="$PWD/.dev/release/candidate/atoll" python3 tests/e2e.py --node-pg --console
   artifacts:
@@ -232,15 +238,18 @@ release:preview:
   artifacts:
     expire_in: never
     paths: [.dev/release/plan/, .dev/release/candidate/traffic.json]
-  rules: &publish_rules
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $ATOLL_RELEASE =~ /^v[0-9]+\.[0-9]+\.[0-9]+-preview\.[1-9][0-9]*$/'
+  rules:
+    - &preview_release
+      if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $ATOLL_RELEASE =~ /^v[0-9]+\.[0-9]+\.[0-9]+-preview\.[1-9][0-9]*$/'
 
 site:deploy:
   stage: deploy
   image: *deb_image
   resource_group: pages
   dependencies: ["site:check"]
-  rules: *publish_rules
+  rules:
+    - *preview_release
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $ATOLL_SITE_RELEASE =~ /^v[0-9]+\.[0-9]+\.[0-9]+-preview\.[1-9][0-9]*$/'
   environment:
     name: pages
     url: $CI_PAGES_URL

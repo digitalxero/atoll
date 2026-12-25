@@ -44,7 +44,7 @@ Continue with [three peers](./quickstart.md). To start one peer instead, use `at
 Use the verified `atoll.asc` from above. The key is scoped to the Atoll preview repository. The install checks use Debian 12.
 
 ```sh
-repo=https://gitlab.com/api/v4/projects/digitalxero%2Fatoll/packages/generic/atoll-linux-preview/1
+repo=https://gitlab.com/api/v4/projects/90730365/packages/generic/atoll-linux-preview/1
 sudo install -m 0644 atoll.asc /usr/share/keyrings/atoll.asc
 echo "deb [arch=amd64 signed-by=/usr/share/keyrings/atoll.asc] $repo/apt preview main" |
   sudo tee /etc/apt/sources.list.d/atoll.list
@@ -59,7 +59,7 @@ For an individual package, use `verified atoll_0.1.0-0.preview.1_amd64.deb` foll
 The install checks use Rocky Linux 9. Verify the key as above. Keep both signature checks enabled.
 
 ```sh
-repo=https://gitlab.com/api/v4/projects/digitalxero%2Fatoll/packages/generic/atoll-linux-preview/1
+repo=https://gitlab.com/api/v4/projects/90730365/packages/generic/atoll-linux-preview/1
 sudo install -m 0644 atoll.asc /etc/pki/rpm-gpg/ATOLL
 sudo tee /etc/yum.repos.d/atoll.repo <<REPO
 [atoll-preview]

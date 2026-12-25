@@ -17,6 +17,34 @@ import signing
 from candidate import BASE, digest, dump, require
 
 
+def verify_traffic(path, binary_sha256):
+    report = json.loads(path.read_text())
+    replicas = report["replicas"]
+    recovered = report["verified_after_sigkill"]
+    require(
+        report["sha256"] == binary_sha256
+        and report["mode"] == "insert"
+        and report["peers"] == len(replicas) == 3
+        and {peer["peer"] for peer in replicas} == {1, 2, 3}
+        and report["commits"] == report["acknowledged_rows"] > 0
+        and report["requests"] * report["transactions_per_request"] == report["commits"]
+        and all(
+            replica["rows"]
+            == replica["rows_written"]
+            == replica["commits"]
+            == report["commits"]
+            for replica in replicas
+        )
+        and len(recovered) == report["shards"]
+        and sum(r["rows"] for r in recovered.values()) == report["commits"]
+        and all(
+            r["revision"] == r["rows"] and len(bytes.fromhex(r["sha256"])) == 32
+            for r in recovered.values()
+        ),
+        "missing or mismatched crash recovery evidence",
+    )
+
+
 def stage(base, destination, keys, existing, *, release):
     meta = candidate.verify(base, release=release)
     version = meta["version"]
@@ -51,6 +79,9 @@ def stage(base, destination, keys, existing, *, release):
     if release:
         import sdks
 
+        traffic = base / "candidate/traffic.json"
+        verify_traffic(traffic, meta["binary_sha256"])
+        shutil.copyfile(traffic, destination / "traffic.json")
         sdks.copy_verified(base, destination, meta)
         source = base.parent / "security"
         scan = json.loads((source / "report.json").read_text())

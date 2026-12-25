@@ -25,6 +25,8 @@ For a longer steady workload with a fixed working set, omit `--insert`. Upserts 
 
 ## Read the results
 
+The signed [release manifest](./install.md) covers `traffic.json` from GitLab CI. That short recovery test uses six workers, three shards and 128 independent inserts per request. The publisher verifies its binary digest, all three voter counts and the restored rows before signing. Use the longer commands above for load testing on your own hardware.
+
 - `requests` counts completed HTTPS requests. `commits` counts acknowledged transactions. `acknowledged_rows` counts the affected rows.
 - `seconds` includes the time to drain work that started before the deadline. Latency percentiles measure entire requests. A pipelined operation waits for that request's result.
 - Before shutdown, the harness reconciles transaction and row counts on every voter. It then sends SIGKILL, restarts all three processes and compares per-shard row counts, logical revisions and SHA-256 values against contents computed independently from the client's write sequence.

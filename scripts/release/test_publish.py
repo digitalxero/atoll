@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import candidate
+import distribution
 import packages
 import publish
 import release
@@ -154,6 +155,32 @@ class Planning(unittest.TestCase):
 
 
 class Publication(unittest.TestCase):
+    def test_crash_evidence_binds_to_the_binary_and_all_voters(self):
+        data = dict(
+            mode="insert",
+            peers=3,
+            shards=1,
+            sha256="a" * 64,
+            commits=8,
+            acknowledged_rows=8,
+            transactions_per_request=4,
+            requests=2,
+            replicas=[
+                dict(peer=n, rows=8, rows_written=8, commits=8) for n in range(1, 4)
+            ],
+            verified_after_sigkill={"1": dict(revision=8, rows=8, sha256="b" * 64)},
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "traffic.json"
+            path.write_text(json.dumps(data))
+            distribution.verify_traffic(path, data["sha256"])
+            with self.assertRaises(ValueError):
+                distribution.verify_traffic(path, "c" * 64)
+            data["replicas"][0]["rows"] = 7
+            path.write_text(json.dumps(data))
+            with self.assertRaises(ValueError):
+                distribution.verify_traffic(path, data["sha256"])
+
     def test_only_release_environment(self):
         env = dict(
             GITLAB_CI="true",
