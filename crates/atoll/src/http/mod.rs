@@ -360,13 +360,15 @@ async fn scan(State(app): State<App>, Json(req): Json<Scan>) -> Result<Response>
         let i = table.index(&name)?;
         filter.push((i, table.columns[i].kind.from_json(&value)?));
     }
+    let mut cursor = app.db.feed_positions(&table.name);
     let parts = app.db.select(table.clone(), filter, req.limit + 1).await?;
-    let mut cursor = Cursor::new();
+    let mut revisions = Cursor::new();
     let mut rows = Vec::new();
     let mut truncated = false;
     let mut bytes = 0usize;
     for part in parts {
         cursor.insert(part.group, part.revision);
+        revisions.insert(part.group, part.revision);
         for row in part.rows {
             if rows.len() == req.limit {
                 truncated = true;
@@ -382,7 +384,6 @@ async fn scan(State(app): State<App>, Json(req): Json<Scan>) -> Result<Response>
             rows.push(table.json(&row));
         }
     }
-    let revisions = cursor.clone();
     let cursor = feed::encode(&app.db, &table.name, &cursor);
     let result = serde_json::to_vec(
         &json!({"rows":rows,"cursor":cursor,"truncated":truncated,"revisions":revisions}),

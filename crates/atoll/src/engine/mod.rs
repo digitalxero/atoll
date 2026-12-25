@@ -187,6 +187,16 @@ impl Database {
             .filter(|id| self.groups.contains_key(id))
             .collect()
     }
+    /// Lower bounds for beginning a table-wide feed after a targeted read.
+    /// SQL predicates or a residency rule may skip a group entirely. Preserve
+    /// its pre-read watermark without adding a quorum dependency. The caller
+    /// replaces each queried group's revision with the exact ReadIndex result.
+    pub(crate) fn feed_positions(&self, name: &str) -> Cursor {
+        self.hosted(name)
+            .into_iter()
+            .map(|id| (id, self.groups[&id].status.borrow().revision))
+            .collect()
+    }
     pub fn target(&self, table: &Table, row: &Row) -> Result<GroupId> {
         let id = self.layout.route(&table.name, row)?;
         self.group(id)?;

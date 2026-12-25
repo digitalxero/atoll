@@ -34,6 +34,17 @@ def run():
         db.request(1,"/v1/pipeline",{"writes":[write(4),write(5,customer="x")]},expected=403)
         db.request(2,"/v1/pipeline",{"writes":[write(4),write(5,customer="x")]},expected=400)
         assert not third.scan("orders",{"id":"4"})["rows"]
+        # A filtered scan reads just one placement. Its cursor still needs
+        # to cover every group visible to the peer's table-wide feed.
+        filtered = third.scan("orders", {"customer_id": "x"})
+        assert not filtered["rows"] and len(filtered["revisions"]) == 1
+        with second.changes("orders", cursor=filtered["cursor"]) as history:
+            assert next(history)["kind"] == "ready"
+        hidden = first.scan("orders", {"customer_id": "x"})
+        assert not hidden["rows"] and not hidden["revisions"]
+        with first.changes("orders", cursor=hidden["cursor"]) as local:
+            assert next(local)["kind"] == "ready"
+        db.request(1, "/v1/changes/orders?cursor="+filtered["cursor"], expected=400)
         more = [write(i) for i in range(10, 2058)]
         with second.changes("orders") as events:
             assert next(events)["kind"]=="ready"
