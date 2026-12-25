@@ -1,4 +1,3 @@
-import { render } from 'preact'
 import { useState, useEffect, useRef, useCallback } from 'preact/hooks'
 import {
   Activity,
@@ -29,6 +28,7 @@ import {
   problem,
   type Table,
   type Status,
+  type PeerClient,
   type Sample,
   type Page,
   type Row,
@@ -65,7 +65,7 @@ const content = {
   recovery: Recovery,
 }
 
-type Connection = { client: Client; status: Status }
+type Connection = { client: PeerClient; status: Status }
 function Login({ connected }: { connected: (conn: Connection) => void }) {
   const [error, fail] = useState('')
   const [busy, loading] = useState(false)
@@ -142,7 +142,7 @@ function Login({ connected }: { connected: (conn: Connection) => void }) {
     </main>
   )
 }
-function Shell({ initial, signout }: { initial: Connection; signout: () => void }) {
+export function Shell({ initial, signout }: { initial: Connection; signout: () => void }) {
   const { client } = initial
   const [status, update] = useState(initial.status)
   const [tables, schemas] = useState<Table[]>([])
@@ -321,7 +321,7 @@ function Shell({ initial, signout }: { initial: Connection; signout: () => void 
           <span>
             Atoll {status.version} · {node.name}
           </span>
-          <a href="/licenses.txt">Licenses</a>
+          <a href="./licenses.txt">Licenses</a>
         </footer>
         {message && (
           <div class="toast" role="status">
@@ -332,7 +332,7 @@ function Shell({ initial, signout }: { initial: Connection; signout: () => void 
     </Console.Provider>
   )
 }
-function App() {
+export function App() {
   const [connection, set] = useState<Connection>()
   const disconnect = useCallback(() => {
     set(undefined)
@@ -346,4 +346,3 @@ function App() {
   }, [])
   return connection ? <Shell initial={connection} signout={disconnect} /> : <Login connected={set} />
 }
-render(<App />, document.getElementById('app')!)

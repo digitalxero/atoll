@@ -1,39 +1,48 @@
 # Atoll
 
-**Reef is the selected design for Atoll.** Open [the website](./index.html) in a browser. The website, [admin demo](./index.html#/admin) and [brand kit](./index.html#/brand) all work offline in that one file.
+[Website and console demo](https://digitalxero.gitlab.io/atoll/) · [Try three peers](./docs/quickstart.md) · [Install](./docs/install.md) · [Downloads](https://gitlab.com/digitalxero/atoll/-/releases)
 
-The [brand guide](./design/BRAND.md) covers the logo, mark, colors, typography and illustrations. Open **Brand kit** in the website footer to download the SVGs or copy the palette.
+Atoll is a Rust database with active read/write peers, placement rules for individual rows and live subscriptions. Put peers in different regions, providers or data centers. An application can write through any eligible peer. Each group of eligible voters orders its own writes with Raft.
 
-## Try a residency rule
+**Developer preview · v0.1.0-preview.1.** Use disposable data. Membership and placement are fixed at bootstrap. Transactions commit within a single placement group and shard. PostgreSQL compatibility is partial. The preview has bounded in-memory state and durable local disks.
 
-1. Choose **Open console**. The three postcards show which peers can serve Kelp Works, the sample customer with `customer_id = 'x'`.
-2. Use **Check client view** in Oregon, then Frankfurt. AWS is excluded, so Oregon returns zero matching orders. Frankfurt and Tokyo each return the same three.
-3. Choose **Edit rule** to preview a different exclusion. Save it and compare the cards, the **SQL editor** results for **Customer x**, and the events under **Changes**. Excluded peers also reject writes for that customer.
+## Run one peer
 
-**Reset demo** or a reload restores the sample cluster. The placement example on the website runs independently.
+From the checkout, with Rust 1.93.1, a C toolchain and CMake installed, run
 
-**Ctrl K** or **⌘ K** opens console search. Try **Telemetry** to preview an autoscale threshold, **Recovery** to create or restore an in-memory snapshot, and **Audit log** to export the session's actions.
+```sh
+cargo build --locked --release --bin atoll
+./target/release/atoll run --dir ./data
+```
 
-## What this covers
+In another terminal, write a row and read it back.
 
-This is a brand and interaction prototype. The local fixture contains all sample rows. The placement checks demonstrate the intended user experience, so never enter sensitive data. Actual isolation, replication, conflict resolution and integrity require a database implementation. The engine, PostgreSQL wire support, client SDKs and telemetry integrations are proposed. The 300,000 writes/s figure is a target. The chart values are illustrative.
+```sh
+export PATH="$PWD/target/release:$PATH"
+export ATOLL_HOME="$PWD/data/node-1"
+atoll write orders '{"customer_id":"demo","id":"1","status":"paid"}'
+atoll sql "SELECT id, status FROM orders WHERE customer_id='demo'"
+atoll watch orders --snapshot
+```
 
-## Design archive
+Connect to the embedded Reef console at `https://127.0.0.1:7443/` after trusting `data/node-1/ca.pem` in a dedicated browser profile. Run `atoll credential reader` in a private terminal for read-only access. Keep the generated key material and tokens private.
 
-The [comparison studio](./index.html#/studio/site) preserves the four original [design directions](./design/DIRECTIONS.md). Append `#/studio/site` to the local file URL to return to it. Use **Website**, **Admin** and **Brand** to compare them. The arrows keep your place as you switch designs. The grid icon returns to the gallery.
+## Try the placement rule
 
-Hearts and **My picks** let you try combinations and save notes. These remain separate from the selected Reef experience. Browser storage is optional.
+The [three-peer example](./docs/quickstart.md) places orders for `customer_id = 'x'` in Frankfurt and Tokyo. The Oregon peer has no voter, log, snapshot, readable row or changefeed entry for that placement. Both eligible peers are needed for quorum. The location names in a local run are labels.
 
-## Rebuild or test
+- [Define placement and network boundaries](./docs/placement.md)
+- [Subscribe from TypeScript, Go, Python or Rust](./docs/clients.md)
+- [Use the native HTTPS and streaming APIs](./docs/protocol.md)
+- [Connect PostgreSQL drivers and check SQL coverage](./docs/compatibility.md)
+- [Understand replication and consistency](./docs/architecture.md)
+- [Rotate keys, transfer leadership and restore backups](./docs/operations.md)
+- [Export metrics and traces](./docs/observability.md)
+- [Run the crash-verified benchmark](./docs/performance.md)
+- [Review trust boundaries and preview limits](./docs/security.md)
 
-Only development requires Node.js 24 or newer, npm and Task. The prototype uses TypeScript, Preact and esbuild. The source lives under [prototype](./prototype). Each build also creates a compact copy for the inline viewer.
+## Work on Atoll
 
-| Command | Purpose |
-| --- | --- |
-| `task build` | Install pinned dependencies and rebuild the offline website, admin demo, studio, logos and palettes. |
-| `task test` | Check formatting, TypeScript and placement/query behavior. |
-| `task browser:install` | Install Playwright Chromium if missing. |
-| `task check` | Rebuild and run the model, browser, responsive layout and automated accessibility checks. |
-| `task browser ENGINE=firefox` or `task browser ENGINE=webkit` | Run the offline flow suite with a matching installed Playwright browser. |
+Use `task --list` to see the development commands. `task test` checks the Rust workspace. `task check` also runs real peers, SDKs, PostgreSQL drivers and browser checks after [setting up the tools](./docs/release.md).
 
-The browser tests use local files. No server, database, cloud account or provider keys are needed.
+Rust code maintained here forbids `unsafe_code`. The dependency graph includes native code in components such as the TLS provider and static Linux allocator. Atoll is [MIT licensed](./LICENSE). See the [Reef brand guide](./design/BRAND.md), [original design study](./prototype/README.md) and [release process](./docs/release.md).

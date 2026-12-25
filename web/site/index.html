@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    {{META}}
+    <title>Atoll · A home for every row</title>
+    <meta
+      name="description"
+      content="A distributed database in Rust. Write through any eligible peer, control where rows live and stream committed changes to your apps."
+    />
+    <meta property="og:title" content="Atoll · A home for every row" />
+    <meta
+      property="og:description"
+      content="Explore row placement, live subscriptions and the Reef console."
+    />
+    <link rel="preload" as="image" href="./reef.webp" />
+  </head>
+  <body>
+    {{HEADER}}
+    <main id="main">
+      <section class="hero wrap">
+        <figure>
+          <img
+            width="1254"
+            height="1254"
+            fetchpriority="high"
+            src="./reef.webp"
+            alt="Three smiling servers on islands connected in a ring by bridges"
+          />
+        </figure>
+        <div class="pitch">
+          <h1>A home for <br />every row.</h1>
+          <p>
+            Meet Atoll, a database that lives in more than one cloud. Choose where each row belongs and
+            stream updates straight to your app.
+          </p>
+          <div class="actions">
+            <a class="button coral" href="#placement">Try a placement rule {{ARROW}}</a>
+            <a class="ink-link" href="./demo/index.html">Explore the console {{UP}}</a>
+          </div>
+        </div>
+      </section>
+      <div class="wave" aria-hidden="true">{{WAVE}}</div>
+      <section class="placement" id="placement">
+        <div class="wrap">
+          <div class="intro">
+            <div>
+              <span class="eyebrow">Interactive example</span>
+              <h2>Where do these <br />orders live?</h2>
+            </div>
+            <p>
+              Suppose one customer’s orders have to stay off AWS. Try the rule, then see what an app
+              connected to each peer can read.
+            </p>
+          </div>
+          <div class="lab">
+            <div class="controls">
+              <span>When <code>customer_id</code> is <strong class="avatar">x</strong></span>
+              <label
+                >keep orders off
+                <select id="exclude" aria-label="Excluded provider">
+                  <option value="aws">AWS</option>
+                  <option value="gcp">Google Cloud</option>
+                  <option value="azure">Azure</option>
+                  <option value="none">No providers</option>
+                </select>
+              </label>
+              <div class="choose" role="group" aria-label="Orders to show">
+                <button type="button" aria-pressed="true" data-customer="x">Customer x</button
+                ><button type="button" aria-pressed="false" data-customer="coral">Customer coral</button>
+              </div>
+            </div>
+            <div class="islands">{{CARDS}}</div>
+            <div class="footnote">
+              <p aria-live="polite" id="verdict">
+                Two peers can store these three orders. Both must be available for a write.
+              </p>
+              <button
+                class="text-only"
+                type="button"
+                id="rule-toggle"
+                aria-expanded="false"
+                aria-controls="rule"
+              >
+                Show configuration {{DOWN}}
+              </button>
+            </div>
+            <div id="rule" hidden>
+              <pre><code id="toml"></code></pre>
+              <p>
+                Set the rule in your topology before provisioning.
+                <a href="./docs/placement.html">Read the placement guide {{ARROW}}</a>
+              </p>
+            </div>
+          </div>
+          <dialog id="result" aria-labelledby="result-title">
+            <button type="button" aria-label="Close query" class="close" autofocus>{{CLOSE}}</button>
+            <span class="eyebrow">Simulated client</span>
+            <h3 id="result-title"></h3>
+            <pre><code id="query"></code></pre>
+            <p id="row-message"></p>
+            <div id="grid"></div>
+          </dialog>
+        </div>
+      </section>
+      <section class="wrap clients" id="clients">
+        <div class="stack">
+          <span class="eyebrow">Live subscriptions</span>
+          <h2>Start with rows. <br />Stay for changes.</h2>
+          <p>
+            Subscribe to a table to get its current rows, then receive committed changes as they happen.
+            Save your cursor to pick up after a disconnect.
+          </p>
+          <a class="ink-link" href="./docs/clients.html">Meet the clients {{ARROW}}</a>
+        </div>
+        <section class="terminal" aria-label="Client example">
+          <div class="tabs" role="group" aria-label="Example language">{{LANGUAGES}}</div>
+          <pre tabindex="0"><code id="snippet">{{SNIPPET}}</code></pre>
+          <div class="terminal-foot">
+            <a id="library" href="{{SOURCE}}/-/tree/{{TAG}}/clients/typescript">TypeScript setup {{UP}}</a
+            ><button type="button" class="copy" data-copy="snippet">Copy code {{COPY}}</button>
+          </div>
+        </section>
+      </section>
+      <section class="welcome" id="preview">
+        <div class="wrap">
+          <div class="starts">
+            <div>
+              <span class="eyebrow">Linux x86-64 · {{TAG}}</span>
+              <h2>Bring up a peer.</h2>
+              <p>
+                Start small on your machine. A single binary runs the database, a PostgreSQL-compatible
+                endpoint and the Reef console.
+              </p>
+              <div class="actions">
+                <a href="./docs/install.html" class="button paper">Install the preview {{ARROW}}</a
+                ><a class="ink-link" href="{{SOURCE}}/-/releases/{{TAG}}">All downloads {{UP}}</a>
+              </div>
+            </div>
+            <div class="quick">
+              <h3>From a source checkout</h3>
+              <pre tabindex="0"><code id="command">cargo build --release --locked
+./target/release/atoll run --dir ./data</code></pre>
+              <button type="button" class="copy" data-copy="command">Copy commands {{COPY}}</button>
+              <p>Need more than one peer? <a href="./docs/quickstart.html">Try three locally.</a></p>
+            </div>
+          </div>
+          <div class="note">
+            {{INFO}}
+            <span
+              ><strong>Developer preview.</strong> Use test data. Transactions stay within one placement
+              group. PostgreSQL support is partial.
+              <a href="./docs/compatibility.html">Read the limits.</a></span
+            >
+          </div>
+        </div>
+      </section>
+      <section id="guides" class="wrap guides">
+        <h2>Field guides</h2>
+        <div class="guides-grid">
+          <a href="./docs/architecture.html"
+            >{{NETWORK}}
+            <h3>How peers agree {{ARROW}}</h3>
+            <p>Follow a write from the nearest eligible peer to a durable quorum.</p></a
+          >
+          <a href="./docs/observability.html"
+            >{{ACTIVITY}}
+            <h3>Watch the cluster {{ARROW}}</h3>
+            <p>Connect OpenTelemetry, track replica lag and find capacity signals.</p></a
+          >
+          <a href="./docs/operations.html"
+            >{{BACKUP}}
+            <h3>Operate a peer {{ARROW}}</h3>
+            <p>Rotate credentials, plan maintenance and rehearse a restore.</p></a
+          >
+        </div>
+      </section>
+    </main>
+    {{FOOTER}}
+  </body>
+</html>

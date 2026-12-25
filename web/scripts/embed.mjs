@@ -13,7 +13,7 @@ const emit = async (path, content) => {
 }
 await mkdir('embedded', { recursive: true })
 const output = await build({
-  entryPoints: ['src/console.tsx'],
+  entryPoints: ['src/main.tsx'],
   bundle: true,
   write: false,
   format: 'esm',

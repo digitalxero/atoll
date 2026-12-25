@@ -18,8 +18,21 @@ export interface Sample {
   data: Record<string, number>
 }
 export type Page = 'home' | 'peers' | 'residency' | 'tables' | 'sql' | 'changes' | 'telemetry' | 'recovery'
+export type PeerClient = Pick<
+  Client,
+  | 'status'
+  | 'tables'
+  | 'sql'
+  | 'placement'
+  | 'scan'
+  | 'write'
+  | 'changes'
+  | 'backup'
+  | 'checkpoint'
+  | 'transfer'
+>
 export interface View {
-  client: Client
+  client: PeerClient
   status: Status
   tables: Table[]
   history: Sample[]
@@ -57,7 +70,7 @@ export const provider = (name: string) =>
 export const address = (peer: Peer, port: number) =>
   (peer.host.includes(':') ? '[' + peer.host + ']' : peer.host) + ':' + port
 export function Logo() {
-  return <img src="/logo.svg" class="logo" width={116} height={41} alt="Atoll" />
+  return <img src="./logo.svg" class="logo" width={116} height={41} alt="Atoll" />
 }
 export function ErrorBox({ text }: { text: string }) {
   return text ? (

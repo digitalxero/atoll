@@ -18,7 +18,9 @@ const origin = 'https://127.0.0.1:' + (Number(process.env.PGPORT) + 11)
 const auth = await readFile(join(home, 'client.toml'), 'utf8')
 const token = (role) => auth.match(new RegExp('^' + role + ' = "([a-f0-9]{64})"', 'm'))[1]
 const browser = await { chromium, firefox, webkit }[engine].launch(
-  engine === 'chromium' ? { args: ['--ignore-certificate-errors-spki-list=' + pin] } : {},
+  engine === 'chromium'
+    ? { executablePath: process.env.CHROME_PATH, args: ['--ignore-certificate-errors-spki-list=' + pin] }
+    : {},
 )
 const context = await browser.newContext({
   viewport: { width: 1380, height: 960 },
