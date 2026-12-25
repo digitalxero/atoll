@@ -1,8 +1,10 @@
 """Exercise real release tools in a private Git repository, with no network writes."""
 
+import io
 import json
 import os
 import shutil
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +16,32 @@ import publish
 import release
 import sdks
 import signing
+
+
+class SourceArchives(unittest.TestCase):
+    def test_safe_source_members(self):
+        for name, kind in [
+            ("src/lib.rs", tarfile.REGTYPE),
+            ("../escape", tarfile.REGTYPE),
+            ("/unexpected", tarfile.REGTYPE),
+            ("link", tarfile.SYMTYPE),
+            ("hardlink", tarfile.LNKTYPE),
+        ]:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                archive = io.BytesIO()
+                member = tarfile.TarInfo(name)
+                member.type = kind
+                member.size = 1
+                with tarfile.open(fileobj=archive, mode="w") as output:
+                    output.addfile(member, io.BytesIO(b"x"))
+                archive.seek(0)
+                with tarfile.open(fileobj=archive) as source:
+                    if name == "src/lib.rs":
+                        candidate.unpack_source(source, Path(tmp))
+                        self.assertEqual((Path(tmp) / name).read_bytes(), b"x")
+                    else:
+                        with self.assertRaisesRegex(ValueError, "invalid source"):
+                            candidate.unpack_source(source, Path(tmp))
 
 
 class Planning(unittest.TestCase):

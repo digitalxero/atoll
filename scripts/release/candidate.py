@@ -12,7 +12,7 @@ import subprocess
 import tarfile
 import tempfile
 import tomllib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = ROOT / ".dev/release"
@@ -57,6 +57,37 @@ def require(valid, message):
         raise ValueError(message)
 
 
+def unpack_source(archive, directory):
+    """Extract ordinary source files only, including on Debian's Python 3.11."""
+    require(
+        directory.is_dir()
+        and not directory.is_symlink()
+        and not any(directory.iterdir()),
+        "source directory must be new and empty",
+    )
+    total = 0
+    for member in archive:
+        path = PurePosixPath(member.name)
+        require(
+            path.parts
+            and not path.is_absolute()
+            and ".." not in path.parts
+            and (member.isfile() or member.isdir()),
+            "invalid source archive member",
+        )
+        total += member.size
+        require(
+            0 <= member.size and total <= 128 * 1024**2, "source archive exceeds budget"
+        )
+        target = directory / path
+        if member.isdir():
+            target.mkdir(parents=True, exist_ok=True)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with archive.extractfile(member) as stream, target.open("xb") as output:
+                shutil.copyfileobj(stream, output)
+
+
 def dump(path, data):
     path.write_text(json.dumps(data, sort_keys=True, indent=2) + "\n")
 
@@ -98,7 +129,7 @@ def compile_candidate(base, source):
         )
         archive.seek(0)
         with tarfile.open(fileobj=archive) as source_tar:
-            source_tar.extractall(source, filter="data")
+            unpack_source(source_tar, source)
     target = Path(os.environ["CARGO_TARGET_DIR"])
     env = {**os.environ, "SOURCE_DATE_EPOCH": str(metadata["epoch"])}
     subprocess.run(

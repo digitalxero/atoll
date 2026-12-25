@@ -32,7 +32,7 @@ def names(version):
 
 def unpack(artifact, workspace):
     with tarfile.open(artifact) as archive:
-        archive.extractall(workspace, filter="data")
+        candidate.unpack_source(archive, workspace)
 
 
 def check(base, sdk, meta, work, artifact, *, build):
