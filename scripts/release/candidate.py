@@ -33,6 +33,7 @@ BUILD_INPUTS = [
 ]
 SUITES = (
     "failover",
+    "residency",
     "recovery",
     "pipeline",
     "fanout",

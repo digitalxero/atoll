@@ -92,6 +92,7 @@ tasks:
         msg: Run task setup and ensure psql and a JDK are on PATH first
     cmds:
       - '"{{.QA}}" tests/failover.py'
+      - '"{{.QA}}" tests/residency.py'
       - '"{{.QA}}" tests/recovery.py'
       - '"{{.QA}}" tests/pipeline.py'
       - '"{{.QA}}" tests/fanout.py'
@@ -117,6 +118,13 @@ tasks:
       ATOLL_BIN: '{{.ROOT_DIR}}/target/release/atoll'
     cmds:
       - python3 tests/benchmark.py {{.CLI_ARGS}}
+
+  bench:delivery:
+    desc: Measure receipts and nine subscriptions against a verified release download
+    env:
+      ATOLL_BIN: '{{.ROOT_DIR}}/.dev/download/candidate/atoll'
+    cmds:
+      - python3 tests/delivery.py --client .dev/download/packages/atoll-client-*.crate --out .dev/delivery.json {{.CLI_ARGS}}
 
   release:tools:
     desc: Install the pinned release and security tools for Linux x86-64

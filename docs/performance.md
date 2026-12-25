@@ -23,6 +23,18 @@ python3 tests/benchmark.py --insert --seconds 10 --workers 18 --shards 6 \
 
 For a longer steady workload with a fixed working set, omit `--insert`. Upserts replace earlier values. To measure bulk loading, use `--batch 1024 --pipeline 1` for 1,024 rows in **one** atomic transaction. Report rows and transactions separately.
 
+## Include delivery to subscribers
+
+Use a [verified download](./release.md) in `.dev/download` and a Rust toolchain. Run
+
+```sh
+task bench:delivery -- --seconds 60 --depth 1024
+```
+
+The [delivery test](../tests/delivery.py) compiles a [consumer](../tests/delivery.rs) with the packaged Rust client and its lockfile. Three workers write different buckets, one per shard. Each worker waits for the receipt of every one-row upsert and the corresponding event on all three peers before starting another request. Nine subscriptions check keys, values, request IDs, group numbers, revision order and cursor presence. A reset or skipped event fails the test. The final contents of each voter are verified after a forced restart.
+
+The report in `.dev/delivery.json` measures the complete round, including client validation. It counts each transaction once and each delivery separately. This workload uses a fixed set of keys and includes client work on the same machine.
+
 ## Read the results
 
 The signed [release manifest](./install.md) covers `traffic.json` from GitLab CI. That short recovery test uses six workers, three shards and 128 independent inserts per request. The publisher verifies its binary digest, all three voter counts and the restored rows before signing. Use the longer commands above for load testing on your own hardware.

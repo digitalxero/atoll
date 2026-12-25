@@ -33,6 +33,8 @@ The default ordinary group has three voters. Any two can commit. The restricted 
 
 For one-failure tolerance on protected orders, start with at least three eligible voters outside AWS. The number of voters matters more than the number of regions named in the configuration. A single eligible voter has one copy.
 
+The [six-peer test](../tests/residency.py) combines a provider exclusion for one customer, a region exclusion for one order number and a peer exclusion for another customer. It races inserts for each key, kills the leader of the three-voter subset, retries an update on the survivors and inspects query results, streams, data files and backups after restart. To run it against a verified local binary, install psql and run `ATOLL_BIN="$(command -v atoll)" python3 tests/residency.py` in the source checkout.
+
 ## Protect the client boundary
 
 With any placement exclusions, the default client policy is loopback only. For remote clients, configure `client_networks` on every peer. The following entries replace the corresponding fields in the generated peer blocks.
