@@ -19,20 +19,43 @@ pub async fn serve(home: &Path, shutdown: impl Future<Output = ()>) -> Result<()
     .await??;
     let (signal, stop) = watch::channel(false);
     let mut jobs = Jobs::new();
-    let result=async{
-        let db=Database::start(node.clone(),&tls,&mut jobs,stop.clone()).await?;
-        let capacity=Arc::new(Semaphore::new(node.max_connections));
-        http::start(db.clone(),&tls,stats.clone(),capacity.clone(),&mut jobs,stop.clone()).await?;
-        jobs.spawn(stats.clone().publish(db,stop.clone()));
-        tracing::info!(node=node.node,cluster=%node.cluster,api=%node.listen(node.me().api),raft=%node.listen(node.me().raft),"Atoll listening");
-        tokio::select!{
-            _=shutdown=>Ok(()),
-            job=jobs.join_next()=>{
-                job.context("service tasks exited")???;
+    let result = async {
+        let db = Database::start(node.clone(), &tls, &mut jobs, stop.clone()).await?;
+        let capacity = Arc::new(Semaphore::new(node.max_connections));
+        http::start(
+            db.clone(),
+            &tls,
+            stats.clone(),
+            capacity.clone(),
+            &mut jobs,
+            stop.clone(),
+        )
+        .await?;
+        crate::postgres::start(
+            db.clone(),
+            &tls,
+            stats.clone(),
+            capacity,
+            &mut jobs,
+            stop.clone(),
+        )
+        .await?;
+        jobs.spawn(stats.clone().publish(db, stop.clone()));
+        tracing::info!(
+            node = node.node, cluster = %node.cluster, api = %node.listen(node.me().api),
+            postgres = %node.listen(node.me().pg), raft = %node.listen(node.me().raft),
+            "Atoll listening"
+        );
+        tokio::select! {
+            _ = shutdown => Ok(()),
+            job = jobs.join_next() => {
+                let outcome = job.context("service tasks exited")?;
+                outcome??;
                 bail!("service task stopped unexpectedly")
             }
         }
-    }.await;
+    }
+    .await;
     signal.send_replace(true);
     let mut error = result.err();
     while let Some(job) = jobs.join_next().await {

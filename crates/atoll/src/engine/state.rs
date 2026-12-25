@@ -33,8 +33,11 @@ pub struct Batch {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Action {
     Apply(Vec<Batch>),
-    Create { schema: Table, if_missing: bool },
-    Drop { table: String, if_exists: bool },
+    Schema {
+        create: Vec<Table>,
+        drop: Vec<String>,
+        batches: Vec<Batch>,
+    },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Transaction {
@@ -189,40 +192,54 @@ impl Machine {
         changes: &mut Vec<Batch>,
     ) -> Result<u64> {
         match action {
-            Action::Create { schema, if_missing } => {
-                schema.validate()?;
-                if group != 1
-                    || schema.shards != 1
-                    || schema.shard_by.is_some()
-                    || !schema.exclude.is_empty()
-                {
-                    return Err(Fault::invalid(
-                        "placed tables must be provisioned in the cluster topology",
-                    ));
+            Action::Schema {
+                create,
+                drop,
+                batches,
+            } => {
+                if group != 1 || create.len() + drop.len() > 256 {
+                    return Err(Fault::invalid("invalid schema transaction"));
                 }
-                if self.schema(layout, &schema.name).is_ok() {
-                    return if if_missing {
-                        Ok(0)
-                    } else {
-                        Err(Fault::new("42P07", "table already exists"))
-                    };
+                let mut next = self.dynamic.clone();
+                for schema in create {
+                    schema.validate()?;
+                    if schema.shards != 1
+                        || schema.shard_by.is_some()
+                        || !schema.exclude.is_empty()
+                        || layout.schemas.contains_key(&schema.name)
+                        || next.contains_key(&schema.name)
+                    {
+                        return Err(Fault::new("42P07", "invalid or duplicate table"));
+                    }
+                    next.insert(schema.name.clone(), Arc::new(schema));
                 }
-                self.dynamic.insert(schema.name.clone(), Arc::new(schema));
-                Ok(0)
-            }
-            Action::Drop { table, if_exists } => {
-                if group != 1 || layout.schemas.contains_key(&table) {
-                    return Err(Fault::unsupported("topology tables cannot be dropped"));
+                for table in &drop {
+                    if next.remove(table).is_none()
+                        || !self.dynamic.contains_key(table)
+                        || batches.iter().any(|b| &b.table == table)
+                    {
+                        return Err(Fault::invalid("invalid table drop"));
+                    }
                 }
-                if self.dynamic.remove(&table).is_none() && !if_exists {
-                    return Err(Fault::unknown_table());
+                let old = std::mem::replace(&mut self.dynamic, next);
+                let result = if batches.is_empty() {
+                    Ok(0)
+                } else {
+                    self.execute(layout, group, _index, Action::Apply(batches), changes)
+                };
+                if result.is_err() {
+                    self.dynamic = old;
+                    return result;
                 }
-                self.tables.remove(&table);
-                // A drop invalidates resumable streams for the previous relation.
-                self.lost_before = _index;
-                self.history.clear();
-                self.history_bytes = 0;
-                Ok(0)
+                if !drop.is_empty() {
+                    for name in drop {
+                        self.tables.remove(&name);
+                    }
+                    self.lost_before = _index;
+                    self.history.clear();
+                    self.history_bytes = 0;
+                }
+                result
             }
             Action::Apply(batches) => {
                 let count = batches.iter().map(|b| b.rows.len()).sum::<usize>();

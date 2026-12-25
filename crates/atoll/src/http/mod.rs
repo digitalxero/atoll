@@ -108,6 +108,7 @@ fn router(app: App) -> Router {
         .route("/v1/status", get(status))
         .route("/v1/tables", get(tables))
         .route("/v1/scan", post(scan))
+        .route("/v1/sql", post(sql))
         .route("/v1/write", post(write))
         .route("/v1/transaction", post(transaction))
         .route("/v1/changes/{table}", get(feed::changes))
@@ -360,4 +361,42 @@ pub async fn start(
         Ok(())
     });
     Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sql {
+    sql: String,
+    #[serde(default)]
+    params: Vec<Value>,
+}
+async fn sql(
+    State(app): State<App>,
+    axum::Extension(role): axum::Extension<Role>,
+    Json(req): Json<Sql>,
+) -> Result<Json<Value>> {
+    use crate::sql::Session;
+    let mut statements = Session::parse(&req.sql)?;
+    if statements.len() != 1 {
+        return Err(Fault::syntax(
+            "the native SQL endpoint accepts one statement",
+        ));
+    }
+    let mut session = Session::new(app.db, role, 0, "atoll");
+    let plan = session.prepare(statements.remove(0), vec![]).await?;
+    if !plan.native_allowed() {
+        return Err(Fault::unsupported(
+            "use PostgreSQL for session commands or COPY",
+        ));
+    }
+    if req.params.len() != plan.params.len() {
+        return Err(Fault::invalid("parameter count mismatch"));
+    }
+    let params = plan
+        .params
+        .iter()
+        .zip(req.params)
+        .map(|(kind, val)| kind.from_json(&val))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Json(session.execute(&plan, &params).await?.json()))
 }

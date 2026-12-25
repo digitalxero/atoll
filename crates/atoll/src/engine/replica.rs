@@ -337,7 +337,7 @@ impl Replica {
             let (tx, rest): (Transaction, &[u8]) =
                 postcard::take_from_bytes(&entry.data).context("invalid committed data")?;
             ensure!(rest.is_empty(), "trailing transaction data");
-            let drop = matches!(tx.action, Action::Drop { .. });
+            let drop = matches!(&tx.action, Action::Schema { drop,.. } if !drop.is_empty());
             let hash = Sha256::digest(&entry.data).into();
             let result = self.machine.apply(
                 &self.layout,
@@ -349,7 +349,13 @@ impl Replica {
             );
             if let Some(e) = result.event {
                 let _ = self.events.send(Notice::Change(e));
-            } else if drop && result.receipt.is_ok() {
+            }
+            if drop
+                && result
+                    .receipt
+                    .as_ref()
+                    .is_ok_and(|r| r.index == entry.index)
+            {
                 let _ = self.events.send(Notice::Reset);
             }
             if let Ok(key) = Uuid::from_slice(&entry.context)

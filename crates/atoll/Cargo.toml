@@ -29,12 +29,15 @@ hyper-util = { version = "0.1", features = ["server-auto","tokio","service"] }
 opentelemetry = { version = "0.33", default-features = false, features = ["metrics","trace"] }
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["metrics","trace"] }
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["http-proto","reqwest-blocking-client","trace","metrics"] }
+postgres-types = {version = "0.2", features = ["with-chrono-0_4", "with-uuid-1","with-serde_json-1"]}
+tokio-util = {version = "0.7", features = ["codec"]}
 pgwire = { version = "0.44", default-features = false, features = ["server-api-aws-lc-rs","pg-type-chrono","pg-type-serde-json","pg-type-uuid","pg-type-rust-decimal"] }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 protobuf = "2.28"
 raft = {version = "0.7", default-features = false, features = ["protobuf-codec"] }
 rcgen = { version = "0.14", default-features = false, features = ["zeroize", "aws_lc_rs", "pem"] }
 redb = "3.1"
+regex = "1"
 reqwest.workspace = true
 rust_decimal = {version = "1", features = ["db-postgres"] }
 rustls.workspace = true
@@ -42,7 +45,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
 slog = "2"
-sqlparser = "0.59"
+sqlparser = {version = "0.59", features = ["visitor"]}
 subtle = "2"
 time = "0.3"
 tokio.workspace = true

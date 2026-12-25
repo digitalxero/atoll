@@ -34,6 +34,8 @@ pub enum Kind {
     Timestamp,
     Timestamptz,
     Bytea,
+    TextArray,
+    SmallintArray,
 }
 impl Kind {
     pub fn canonical(self, raw: &str) -> Result<String> {
@@ -43,6 +45,14 @@ impl Kind {
         let bad = || Fault::new("22P02", format!("invalid input for {self:?}"));
         Ok(match self {
             Self::Text => raw.to_owned(),
+            Self::TextArray => serde_json::to_string(&text_array(raw)?).map_err(|_| bad())?,
+            Self::SmallintArray => {
+                let values = smallint_array(raw)?
+                    .into_iter()
+                    .map(|v| v.map(|n| n.to_string()))
+                    .collect::<Vec<_>>();
+                serde_json::to_string(&values).map_err(|_| bad())?
+            }
             Self::Smallint => raw.parse::<i16>().map_err(|_| bad())?.to_string(),
             Self::Integer => raw.parse::<i32>().map_err(|_| bad())?.to_string(),
             Self::Bigint => raw.parse::<i64>().map_err(|_| bad())?.to_string(),
@@ -84,6 +94,7 @@ impl Kind {
                     .to_string()
             }
             Self::Timestamptz => DateTime::parse_from_rfc3339(raw)
+                .or_else(|_| DateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S%.f%#z"))
                 .map_err(|_| bad())?
                 .with_timezone(&Utc)
                 .to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
@@ -100,7 +111,7 @@ impl Kind {
         if val.is_null() {
             return Ok(None);
         }
-        if self == Self::Jsonb {
+        if matches!(self, Self::Jsonb | Self::TextArray | Self::SmallintArray) {
             return self.canonical(&val.to_string()).map(Some);
         }
         if let Some(s) = val.as_str() {
@@ -119,7 +130,13 @@ impl Kind {
             | Self::Real
             | Self::Double
             | Self::Boolean
-            | Self::Jsonb => serde_json::from_str(s).unwrap_or_else(|_| Value::String(s.clone())),
+            | Self::Jsonb
+            | Self::TextArray => {
+                serde_json::from_str(s).unwrap_or_else(|_| Value::String(s.clone()))
+            }
+            Self::SmallintArray => smallint_array(s)
+                .map(|v| serde_json::json!(v))
+                .unwrap_or(Value::Null),
             // Preserve 64-bit IDs and exact decimal values in JavaScript.
             Self::Bigint
             | Self::Numeric
@@ -227,7 +244,12 @@ impl Table {
         }
         for name in &self.primary_key {
             let column = &self.columns[self.index(name)?];
-            if column.nullable || matches!(column.kind, Kind::Jsonb | Kind::Real | Kind::Double) {
+            if column.nullable
+                || matches!(
+                    column.kind,
+                    Kind::Jsonb | Kind::TextArray | Kind::SmallintArray | Kind::Real | Kind::Double
+                )
+            {
                 return Err(Fault::invalid(
                     "key columns must be non-null and have exact values",
                 ));
@@ -354,4 +376,102 @@ impl Table {
         }
         Ok(bytes)
     }
+}
+
+/// Canonical representation for a one-dimensional, nullable text array. The
+/// native protocol uses JSON arrays. PostgreSQL additionally accepts literals.
+pub fn smallint_array(raw: &str) -> Result<Vec<Option<i16>>> {
+    if raw.starts_with('[')
+        && let Ok(values) = serde_json::from_str::<Vec<Option<i16>>>(raw)
+    {
+        return Ok(values);
+    }
+    text_array(raw)?
+        .into_iter()
+        .map(|cell| {
+            cell.map(|v| {
+                v.parse::<i16>()
+                    .map_err(|_| Fault::new("22P02", "invalid smallint array"))
+            })
+            .transpose()
+        })
+        .collect()
+}
+pub fn text_array(raw: &str) -> Result<Vec<Cell>> {
+    let bad = || Fault::new("22P02", "invalid text array");
+    if raw.starts_with('[') {
+        let items: Vec<Cell> = serde_json::from_str(raw).map_err(|_| bad())?;
+        if items.iter().flatten().any(|s| s.contains('\0')) {
+            return Err(bad());
+        }
+        return Ok(items);
+    }
+    let body = raw
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .ok_or_else(bad)?;
+    if body.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut out = Vec::new();
+    let mut input = body.chars().peekable();
+    loop {
+        let quoted = input.peek() == Some(&'"');
+        if quoted {
+            input.next();
+        }
+        let mut item = String::new();
+        let mut closed = !quoted;
+        while let Some(&c) = input.peek() {
+            if !quoted && c == ',' {
+                break;
+            }
+            input.next();
+            match c {
+                '\\' => item.push(input.next().ok_or_else(bad)?),
+                '"' if quoted => {
+                    closed = true;
+                    break;
+                }
+                '{' | '}' | '"' if !quoted => return Err(bad()),
+                c => item.push(c),
+            }
+        }
+        if !closed || !quoted && item.is_empty() {
+            return Err(bad());
+        }
+        out.push(if !quoted && item.eq_ignore_ascii_case("null") {
+            None
+        } else {
+            Some(item)
+        });
+        match input.next() {
+            None => break,
+            Some(',') => {}
+            _ => return Err(bad()),
+        }
+    }
+    Ok(out)
+}
+pub fn array_literal(items: &[Cell]) -> String {
+    let mut out = String::from("{");
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(',')
+        }
+        if let Some(s) = item {
+            out.push('"');
+            for c in s.chars() {
+                if c == '\\' || c == '"' {
+                    out.push('\\')
+                }
+                out.push(c)
+            }
+            out.push('"');
+        } else {
+            out.push_str("NULL")
+        }
+    }
+    out.push('}');
+    out
 }

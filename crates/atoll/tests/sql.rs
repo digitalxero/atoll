@@ -1,0 +1,175 @@
+#![forbid(unsafe_code)]
+use atoll::{
+    config::{Node, Role, Tls, Topology, provision},
+    engine::{Database, Jobs},
+    error::Result,
+    schema::{Cell, Kind},
+    sql::{QueryResult, Session},
+};
+use std::{net::TcpListener, sync::Arc, time::Duration};
+use tokio::sync::watch;
+async fn execute(s: &mut Session, sql: &str, args: &[Cell]) -> Result<QueryResult> {
+    let statements = Session::parse(sql)?;
+    let mut last = None;
+    for stmt in statements {
+        let p = s.prepare(stmt, vec![]).await?;
+        last = Some(s.execute(&p, args).await?);
+    }
+    Ok(last.unwrap())
+}
+fn data(values: &[&str]) -> Vec<Cell> {
+    values.iter().map(|v| Some(v.to_string())).collect()
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn typed_plans_optimistic_transactions_and_relational_operators() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut top = Topology::local(1, 7432).unwrap();
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    top.peers[0].raft = socket.local_addr().unwrap().port();
+    provision(dir.path(), top, "127.0.0.1".parse().unwrap()).unwrap();
+    let node = Arc::new(Node::load(&dir.path().join("node-1")).unwrap());
+    let tls = Tls::load(&node).unwrap();
+    drop(socket);
+    let mut jobs = Jobs::new();
+    let (stop, rx) = watch::channel(false);
+    let db = Database::start(node, &tls, &mut jobs, rx).await.unwrap();
+    for _ in 0..40 {
+        if db.ready().await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let mut s = Session::new(db.clone(), Role::Writer, 1, "atoll");
+    let mut s2 = Session::new(db.clone(), Role::Writer, 2, "atoll");
+    let mut reader = Session::new(db.clone(), Role::Reader, 3, "atoll");
+    let ddl = "CREATE TABLE carts (id bigint PRIMARY KEY, region text NOT NULL, amount numeric DEFAULT 0, active bool DEFAULT true, meta jsonb)";
+    execute(&mut s, "BEGIN", &[]).await.unwrap();
+    execute(&mut s, ddl, &[]).await.unwrap();
+    let sql = "INSERT INTO carts(id,region,amount,meta) VALUES ($1,$2,$3,$4) RETURNING id, amount, active";
+    let plan = s
+        .prepare(Session::parse(sql).unwrap().remove(0), vec![])
+        .await
+        .unwrap();
+    assert_eq!(
+        plan.params,
+        vec![Kind::Bigint, Kind::Text, Kind::Numeric, Kind::Jsonb]
+    );
+    let out = s
+        .execute(&plan, &data(&["1", "East", "10.25", "{\"code\":42}"]))
+        .await
+        .unwrap();
+    assert_eq!(out.rows, [data(&["1", "10.25", "true"])]);
+    assert_eq!(
+        execute(&mut s2, "SELECT * FROM carts", &[])
+            .await
+            .unwrap_err()
+            .code,
+        "42P01"
+    );
+    execute(&mut s, "SAVEPOINT before_duplicate", &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        execute(&mut s, "INSERT INTO carts(id,region) VALUES(1,'West')", &[])
+            .await
+            .unwrap_err()
+            .code,
+        "23505"
+    );
+    assert!(s.failed());
+    assert_eq!(
+        execute(&mut s, "SELECT 1", &[]).await.unwrap_err().code,
+        "25P02"
+    );
+    execute(&mut s, "ROLLBACK TO SAVEPOINT before_duplicate", &[])
+        .await
+        .unwrap();
+    assert!(!s.failed());
+    execute(
+        &mut s,
+        "INSERT INTO carts (id,region,amount) VALUES (2,'West',20.5),(3,'West',30.5); COMMIT",
+        &[],
+    )
+    .await
+    .unwrap();
+    let result=execute(&mut reader,"SELECT region, count(*) n, sum(amount) AS total FROM carts WHERE active AND amount BETWEEN 1 AND 31 GROUP BY region HAVING count(*) > 0 ORDER BY total DESC",&[]).await.unwrap();
+    assert_eq!(
+        result.rows,
+        [data(&["West", "2", "51"]), data(&["East", "1", "10.25"])]
+    );
+    let result=execute(&mut s,"SELECT a.id, upper(b.region), a.meta->>'code' FROM carts a JOIN carts b ON a.id = b.id WHERE a.region ILIKE 'ea%' AND a.id IN (1,2) ORDER BY 1 LIMIT 1",&[]).await.unwrap();
+    assert_eq!(result.rows, [data(&["1", "EAST", "42"])]);
+    assert_eq!(
+        execute(&mut reader, "DELETE FROM carts", &[])
+            .await
+            .unwrap_err()
+            .code,
+        "25006"
+    );
+    assert!(
+        execute(&mut s, "UPDATE carts SET id=5 WHERE id=1", &[])
+            .await
+            .is_err()
+    );
+    execute(
+        &mut s,
+        "BEGIN; UPDATE carts SET amount=amount + 1 WHERE id=1",
+        &[],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        execute(&mut s, "SELECT amount FROM carts WHERE id=1", &[])
+            .await
+            .unwrap()
+            .rows,
+        [data(&["11.25"])]
+    );
+    execute(&mut s2,"INSERT INTO carts(id,region,amount) VALUES (1,'East',9.25) ON CONFLICT (id) DO UPDATE SET amount=excluded.amount",&[]).await.unwrap();
+    assert_eq!(
+        execute(&mut s, "COMMIT", &[]).await.unwrap_err().code,
+        "40001"
+    );
+    assert_eq!(
+        execute(&mut s, "SELECT amount FROM carts WHERE id=1", &[])
+            .await
+            .unwrap()
+            .rows,
+        [data(&["9.25"])]
+    );
+    execute(&mut s, "BEGIN; DROP TABLE carts; ROLLBACK", &[])
+        .await
+        .unwrap();
+    let out=execute(&mut s,"SELECT column_name FROM information_schema.columns WHERE table_name='carts' ORDER BY ordinal_position LIMIT 1 OFFSET 2",&[]).await.unwrap();
+    assert_eq!(out.rows, [data(&["amount"])]);
+    let out=execute(&mut s,"SELECT NULL AND true, NULL OR true, NULL IS NOT DISTINCT FROM NULL, coalesce(NULL,12), 7/2, 2+3*4",&[]).await.unwrap();
+    assert_eq!(
+        out.rows[0],
+        [
+            None,
+            Some("true".into()),
+            Some("true".into()),
+            Some("12".into()),
+            Some("3".into()),
+            Some("14".into())
+        ]
+    );
+    assert_eq!(
+        execute(&mut s, "SELECT 1/0", &[]).await.unwrap_err().code,
+        "22012"
+    );
+    let out = execute(
+        &mut s,
+        "DELETE FROM carts WHERE id=1 RETURNING id,amount",
+        &[],
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.rows, [data(&["1", "9.25"])]);
+    execute(&mut s, "DROP TABLE carts", &[]).await.unwrap();
+    assert!(db.schema("carts").await.is_err());
+    stop.send_replace(true);
+    while let Some(job) = jobs.join_next().await {
+        job.unwrap().unwrap();
+    }
+}

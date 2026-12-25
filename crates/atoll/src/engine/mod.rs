@@ -195,52 +195,65 @@ impl Database {
         if tx.id.is_nil() {
             return Err(Fault::invalid("nil request ID"));
         }
-        match &tx.action {
-            Action::Apply(batches) => {
-                if batches.len() > 1024
-                    || batches.iter().map(|b| b.rows.len()).sum::<usize>() > MAX_ROWS
+        let mut group = None;
+        let mut checked = BTreeMap::new();
+        let batches = match &tx.action {
+            Action::Apply(batches) => batches,
+            Action::Schema {
+                create,
+                drop,
+                batches,
+            } => {
+                if create.len() + drop.len() > 256 || create.is_empty() && drop.is_empty() {
+                    return Err(Fault::invalid("invalid schema transaction"));
+                }
+                for schema in create {
+                    schema.validate()?;
+                    if !schema.exclude.is_empty()
+                        || schema.shards != 1
+                        || schema.shard_by.is_some()
+                        || self.layout.schemas.contains_key(&schema.name)
+                        || checked
+                            .insert(schema.name.clone(), Arc::new(schema.clone()))
+                            .is_some()
+                    {
+                        return Err(Fault::invalid("invalid or duplicate table"));
+                    }
+                }
+                if drop
+                    .iter()
+                    .any(|name| self.layout.schemas.contains_key(name))
                 {
-                    return Err(Fault::too_large());
-                }
-                let mut group = None;
-                let mut checked = BTreeMap::new();
-                for batch in batches {
-                    if batch.rows.is_empty() {
-                        return Err(Fault::invalid("empty batch"));
-                    }
-                    if !checked.contains_key(&batch.table) {
-                        checked.insert(batch.table.clone(), self.schema(&batch.table).await?);
-                    }
-                    let t = &checked[&batch.table];
-                    for row in &batch.rows {
-                        t.validate_row(row, batch.mode == Mode::Delete)?;
-                        t.key(row)?;
-                        let id = self.target(t, row)?;
-                        if group.replace(id).is_some_and(|g| g != id) {
-                            return Err(Fault::unsupported(
-                                "atomic writes must share a placement and shard",
-                            ));
-                        }
-                    }
-                }
-                group.ok_or_else(|| Fault::invalid("empty transaction"))
-            }
-            Action::Create { schema, .. } => {
-                schema.validate()?;
-                if !schema.exclude.is_empty() || schema.shards != 1 || schema.shard_by.is_some() {
-                    return Err(Fault::unsupported(
-                        "provision placed tables in the topology",
-                    ));
-                }
-                Ok(1)
-            }
-            Action::Drop { table, .. } => {
-                if self.layout.schemas.contains_key(table) {
                     return Err(Fault::unsupported("topology tables cannot be dropped"));
                 }
-                Ok(1)
+                group = Some(1);
+                batches
+            }
+        };
+        if batches.len() > 1024 || batches.iter().map(|b| b.rows.len()).sum::<usize>() > MAX_ROWS {
+            return Err(Fault::too_large());
+        }
+
+        for batch in batches {
+            if batch.rows.is_empty() {
+                return Err(Fault::invalid("empty batch"));
+            }
+            if !checked.contains_key(&batch.table) {
+                checked.insert(batch.table.clone(), self.schema(&batch.table).await?);
+            }
+            let t = &checked[&batch.table];
+            for row in &batch.rows {
+                t.validate_row(row, batch.mode == Mode::Delete)?;
+                t.key(row)?;
+                let id = self.target(t, row)?;
+                if group.replace(id).is_some_and(|g| g != id) {
+                    return Err(Fault::unsupported(
+                        "atomic writes must share a placement and shard",
+                    ));
+                }
             }
         }
+        group.ok_or_else(|| Fault::invalid("empty transaction"))
     }
     pub async fn commit(&self, tx: Transaction) -> Result<Receipt> {
         let group = self.validate(&tx).await?;
@@ -278,6 +291,33 @@ impl Database {
         } else {
             Ok(self.hosted(&t.name))
         }
+    }
+    pub(crate) async fn lookup(
+        &self,
+        t: Arc<Table>,
+        group: u64,
+        keys: Vec<crate::schema::Key>,
+    ) -> Result<Partition> {
+        let layout = self.layout.clone();
+        self.group(group)?
+            .read(move |m| {
+                if m.schema(&layout, &t.name)? != t {
+                    return Err(Fault::conflict());
+                }
+                let rows = if let Some(current) = m.tables.get(&t.name) {
+                    keys.into_iter()
+                        .filter_map(|k| current.get(&k).cloned())
+                        .collect()
+                } else {
+                    vec![]
+                };
+                Ok(Partition {
+                    group,
+                    revision: m.revision,
+                    rows,
+                })
+            })
+            .await
     }
     pub async fn select(
         &self,

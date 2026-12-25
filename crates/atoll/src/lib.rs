@@ -6,5 +6,7 @@ pub mod schema;
 
 pub mod engine;
 pub mod http;
+pub mod postgres;
 pub mod service;
+pub mod sql;
 pub mod telemetry;
