@@ -1,0 +1,21 @@
+extensions:
+  sigv4auth/metrics:
+    region: "${env:AWS_REGION}"
+    service: monitoring
+  sigv4auth/traces:
+    region: "${env:AWS_REGION}"
+    service: xray
+exporters:
+  otlp_http/backend:
+    metrics_endpoint: "https://monitoring.${env:AWS_REGION}.amazonaws.com/v1/metrics"
+    auth:
+      authenticator: sigv4auth/metrics
+  otlp_http/xray:
+    traces_endpoint: "https://xray.${env:AWS_REGION}.amazonaws.com/v1/traces"
+    auth:
+      authenticator: sigv4auth/traces
+service:
+  extensions: [sigv4auth/metrics, sigv4auth/traces]
+  pipelines:
+    traces:
+      exporters: [otlp_http/xray]

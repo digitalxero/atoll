@@ -1,0 +1,11 @@
+extensions:
+  google_client_auth:
+    project: "${env:GOOGLE_CLOUD_PROJECT}"
+    quota_project: "${env:GOOGLE_CLOUD_PROJECT}"
+exporters:
+  otlp_http/backend:
+    endpoint: https://telemetry.googleapis.com
+    auth:
+      authenticator: google_client_auth
+service:
+  extensions: [google_client_auth]

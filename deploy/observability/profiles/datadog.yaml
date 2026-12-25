@@ -1,0 +1,5 @@
+exporters:
+  otlp_http/backend:
+    endpoint: "https://otlp.${env:DD_SITE}"
+    headers:
+      dd-api-key: "${env:DD_API_KEY}"

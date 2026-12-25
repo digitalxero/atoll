@@ -1,0 +1,12 @@
+extensions:
+  azure_auth:
+    use_default: true
+    scopes: ["https://monitor.azure.com/.default"]
+exporters:
+  otlp_http/backend:
+    metrics_endpoint: "${env:AZURE_OTLP_METRICS_ENDPOINT}"
+    traces_endpoint: "${env:AZURE_OTLP_TRACES_ENDPOINT}"
+    auth:
+      authenticator: azure_auth
+service:
+  extensions: [azure_auth]

@@ -1,0 +1,24 @@
+# Load this file first, then ONE profiles/*.yaml. No implicit remote sink.
+receivers:
+  otlp/atoll:
+    protocols:
+      http:
+        endpoint: ${env:ATOLL_OTLP_BIND:-127.0.0.1:4318}
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+    spike_limit_mib: 64
+service:
+  telemetry:
+    metrics:
+      level: none
+  pipelines:
+    metrics:
+      receivers: [otlp/atoll]
+      processors: [memory_limiter]
+      exporters: [otlp_http/backend]
+    traces:
+      receivers: [otlp/atoll]
+      processors: [memory_limiter]
+      exporters: [otlp_http/backend]

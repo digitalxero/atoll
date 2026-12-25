@@ -1,0 +1,18 @@
+# Scale a stateless read API that serves this named cluster.
+# Match this selector to the cluster UUID from atoll status before applying.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: orders-api
+spec:
+  scaleTargetRef:
+    name: orders-api
+  minReplicaCount: 2
+  maxReplicaCount: 12
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring.svc.cluster.local:9090
+        query: 'sum(rate(atoll_requests_total{job="atoll",cluster="REPLACE_WITH_CLUSTER_UUID",operation="http.read"}[2m]))'
+        threshold: "500"
+        ignoreNullValues: "false"

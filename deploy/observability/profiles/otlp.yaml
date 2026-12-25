@@ -1,0 +1,4 @@
+# Compatible OTLP/HTTP gateway on a private network.
+exporters:
+  otlp_http/backend:
+    endpoint: "${env:ATOLL_OTLP_GATEWAY}"

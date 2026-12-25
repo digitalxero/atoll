@@ -1,0 +1,5 @@
+exporters:
+  otlp_http/backend:
+    endpoint: "${env:GRAFANA_OTLP_ENDPOINT}"
+    headers:
+      Authorization: "Basic ${env:GRAFANA_OTLP_CREDENTIALS}"

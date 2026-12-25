@@ -1,0 +1,39 @@
+groups:
+  - name: atoll
+    rules:
+      - alert: AtollPeerUnreachable
+        expr: up{job="atoll"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "Cannot scrape {{ $labels.instance }}. Check peer health and metrics credentials."
+      - alert: AtollPlacementUnavailable
+        expr: atoll_raft_unavailable > 0
+        for: 45s
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.node }} has a placement without a known leader."
+      - alert: AtollDataBudget
+        expr: atoll_data_max_ratio > 0.75
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "A group on {{ $labels.node }} exceeds 75% of its data budget."
+      - alert: AtollReplicaFallingBehind
+        expr: atoll_raft_lag > 1000
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.node }} reports a follower more than 1000 log entries behind."
+      - alert: AtollDiskSpace
+        expr: atoll_storage_free_bytes < 2147483648
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "Less than 2 GiB free on {{ $labels.node }}. Check snapshot and backup headroom."
+      - alert: AtollConnectionPressure
+        expr: (atoll_connections / atoll_connections_limit) > 0.85
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "Over 85% of the connections on {{ $labels.node }} are in use."
