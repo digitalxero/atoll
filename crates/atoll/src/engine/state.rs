@@ -95,6 +95,34 @@ fn row_cost(key: &Key, row: &Row) -> usize {
             .map(|v| v.as_ref().map_or(1, |s| s.len() + 6))
             .sum::<usize>()
 }
+// Both paths use the same conflict and space accounting. A missing
+// UPDATE or DELETE succeeds with zero affected rows.
+fn proposed_bytes(
+    mode: Mode,
+    bytes: usize,
+    key: &Key,
+    row: &Row,
+    previous: Option<&Arc<Row>>,
+) -> Result<Option<usize>> {
+    let retained = match (mode, previous) {
+        (Mode::Insert, Some(_)) => return Err(Fault::new("23505", "duplicate primary key")),
+        (Mode::Update | Mode::Delete, None) => return Ok(None),
+        (_, Some(old)) => bytes - row_cost(key, old),
+        _ => bytes,
+    };
+    Ok(Some(if mode == Mode::Delete {
+        retained
+    } else {
+        retained + row_cost(key, row)
+    }))
+}
+fn capacity(bytes: usize) -> Result<()> {
+    if bytes > MAX_DATA_BYTES {
+        Err(Fault::new("53100", "replica data limit reached"))
+    } else {
+        Ok(())
+    }
+}
 fn table_cost(rows: &Rows) -> usize {
     rows.iter().map(|(key, row)| row_cost(key, row)).sum()
 }
@@ -283,6 +311,39 @@ impl Machine {
                 }
                 result
             }
+            Action::Apply(mut batches) if batches.len() == 1 && batches[0].rows.len() == 1 => {
+                // A single row has no dependent mutations. Validate it completely
+                // before changing the table, without building a staging map.
+                let batch = batches.pop().expect("single batch");
+                let row = &batch.rows[0];
+                let table = self.schema(layout, &batch.table)?;
+                table.validate_row(row, batch.mode == Mode::Delete)?;
+                if layout.route(&batch.table, row)? != group {
+                    return Err(Fault::forbidden());
+                }
+                let key = table.key(row)?;
+                let previous = self
+                    .tables
+                    .get(&batch.table)
+                    .and_then(|rows| rows.get(&key));
+                let Some(bytes) = proposed_bytes(batch.mode, self.data_bytes, &key, row, previous)?
+                else {
+                    return Ok(0);
+                };
+                capacity(bytes)?;
+                let rows = match self.tables.get_mut(&batch.table) {
+                    Some(rows) => rows,
+                    None => self.tables.entry(batch.table.clone()).or_default(),
+                };
+                if batch.mode == Mode::Delete {
+                    rows.remove(&key);
+                } else {
+                    rows.insert(key, row.clone());
+                }
+                self.data_bytes = bytes;
+                changes.push(batch);
+                Ok(1)
+            }
             Action::Apply(batches) => {
                 let count = batches.iter().map(|b| b.rows.len()).sum::<usize>();
                 if count == 0 || count > MAX_ROWS || batches.len() > 1024 {
@@ -308,17 +369,11 @@ impl Machine {
                             Some(row) => row.as_ref(),
                             None => old.and_then(|o| o.get(&key)),
                         };
-                        match (batch.mode, previous) {
-                            (Mode::Insert, Some(_)) => {
-                                return Err(Fault::new("23505", "duplicate primary key"));
-                            }
-                            (Mode::Update | Mode::Delete, None) => continue,
-                            (_, Some(old)) => bytes -= row_cost(&key, old),
-                            _ => {}
-                        }
-                        if batch.mode != Mode::Delete {
-                            bytes += row_cost(&key, &row);
-                        }
+                        let Some(next) = proposed_bytes(batch.mode, bytes, &key, &row, previous)?
+                        else {
+                            continue;
+                        };
+                        bytes = next;
                         staged.insert(key, (batch.mode != Mode::Delete).then(|| row.clone()));
                         rows.push(row);
                         affected += 1;
@@ -327,9 +382,7 @@ impl Machine {
                         changes.push(Batch { rows, ..batch });
                     }
                 }
-                if bytes > MAX_DATA_BYTES {
-                    return Err(Fault::new("53100", "replica data limit reached"));
-                }
+                capacity(bytes)?;
                 self.data_bytes = bytes;
                 for (table, mutations) in pending {
                     let target = self.tables.entry(table).or_default();
@@ -402,6 +455,76 @@ mod tests {
     use super::*;
     use crate::config::Topology;
     use sha2::{Digest, Sha256};
+    #[test]
+    fn single_row_path_matches_staged_mutations() {
+        let layout = Layout::build(&Topology::local(3, 7432).unwrap()).unwrap();
+        let mut direct = Machine::default();
+        let mut staged = Machine::default();
+        for (i, mode) in [
+            Mode::Update,
+            Mode::Delete,
+            Mode::Insert,
+            Mode::Insert,
+            Mode::Upsert,
+            Mode::Update,
+            Mode::Delete,
+            Mode::Delete,
+            Mode::Upsert,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut input = serde_json::json!({"customer_id":"y","id":1});
+            if mode != Mode::Delete {
+                input["status"] = serde_json::json!("x".repeat(i * 23));
+            }
+            let batch = Batch {
+                table: "orders".into(),
+                mode,
+                rows: vec![Arc::new(
+                    layout.schemas["orders"]
+                        .json_row(&input, mode == Mode::Delete)
+                        .unwrap(),
+                )],
+            };
+            let no_op = Batch {
+                table: "orders".into(),
+                mode: Mode::Delete,
+                rows: vec![Arc::new(
+                    layout.schemas["orders"]
+                        .json_row(&serde_json::json!({"customer_id":"z","id":2}), true)
+                        .unwrap(),
+                )],
+            };
+            let mut a = vec![];
+            let mut b = vec![];
+            let left = direct.execute(
+                &layout,
+                1,
+                i as u64,
+                Action::Apply(vec![batch.clone()]),
+                &mut a,
+            );
+            let right = staged.execute(
+                &layout,
+                1,
+                i as u64,
+                Action::Apply(vec![batch, no_op]),
+                &mut b,
+            );
+            assert_eq!(left, right);
+            assert_eq!(direct.data_bytes, staged.data_bytes);
+            assert_eq!(direct.count(), staged.count());
+            assert_eq!(
+                postcard::to_stdvec(&a).unwrap(),
+                postcard::to_stdvec(&b).unwrap()
+            );
+            if direct.count() > 0 {
+                assert_eq!(direct.tables, staged.tables);
+            }
+            direct.validate_image(&layout, 1).unwrap();
+        }
+    }
     #[test]
     fn oversized_change_never_commits_a_partial_table() {
         let layout = Layout::build(&Topology::local(1, 7432).unwrap()).unwrap();

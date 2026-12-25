@@ -250,10 +250,14 @@ impl Database {
             if batch.rows.is_empty() {
                 return Err(Fault::invalid("empty batch"));
             }
-            if !checked.contains_key(&batch.table) {
-                checked.insert(batch.table.clone(), self.schema(&batch.table).await?);
-            }
-            let t = &checked[&batch.table];
+            let t = if let Some(table) = self.layout.schemas.get(&batch.table) {
+                table
+            } else {
+                if !checked.contains_key(&batch.table) {
+                    checked.insert(batch.table.clone(), self.schema(&batch.table).await?);
+                }
+                &checked[&batch.table]
+            };
             for row in &batch.rows {
                 t.validate_row(row, batch.mode == Mode::Delete)?;
                 t.key(row)?;
