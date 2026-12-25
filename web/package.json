@@ -1,0 +1,29 @@
+{
+  "name": "atoll-web",
+  "private": true,
+  "type": "module",
+  "engines": {"node": ">=24"},
+  "scripts": {
+    "build": "node scripts/embed.mjs && node scripts/site.mjs",
+    "console": "node scripts/embed.mjs",
+    "site": "node scripts/site.mjs",
+    "verify": "node scripts/embed.mjs --check",
+    "typecheck": "tsc --noEmit",
+    "format": "prettier --write src tests scripts site",
+    "format:check": "prettier --check src tests scripts site"
+  },
+  "dependencies": {
+    "@fontsource-variable/bricolage-grotesque": "5.3.2",
+    "@fontsource/ibm-plex-mono": "5.3.2",
+    "lucide-preact": "1.96.0",
+    "preact": "10.29.8"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "esbuild": "0.28.2",
+    "playwright": "1.64.1",
+    "prettier": "3.10.3",
+    "sharp": "0.35.6",
+    "typescript": "7.1.2"
+  }
+}

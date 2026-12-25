@@ -1,4 +1,5 @@
 //! HTTPS-only native protocol and local control plane.
+mod console;
 mod feed;
 use crate::{
     config::{Role, Tls},
@@ -108,6 +109,7 @@ fn router(app: App) -> Router {
         .route("/metrics", get(metrics))
         .route("/v1/status", get(status))
         .route("/v1/tables", get(tables))
+        .route("/v1/placement", post(placement))
         .route("/v1/scan", post(scan))
         .route("/v1/sql", post(sql))
         .route("/v1/write", post(write))
@@ -118,6 +120,7 @@ fn router(app: App) -> Router {
         .route("/v1/admin/checkpoint", post(checkpoint))
         .route("/v1/admin/transfer", post(transfer))
         .route_layer(middleware::from_fn_with_state(app.clone(), authorize))
+        .merge(console::routes())
         .route("/health/live", get(|| async { StatusCode::OK }))
         .route("/health/ready", get(ready))
         .layer(DefaultBodyLimit::max(MAX_COMMAND))
@@ -130,9 +133,13 @@ async fn ready(State(app): State<App>) -> StatusCode {
         StatusCode::SERVICE_UNAVAILABLE
     }
 }
-async fn status(State(app): State<App>) -> Json<Value> {
+async fn status(
+    State(app): State<App>,
+    axum::Extension(role): axum::Extension<Role>,
+) -> Json<Value> {
     let node = &app.db.node;
     Json(json!({
+        "role":role,"otlp":app.stats.exporting(),
         "version":env!("CARGO_PKG_VERSION"),"cluster":node.cluster,"node":node.me(),
         "peers":node.topology.peers,"groups":app.db.status(),
         "ready":*app.readiness.borrow(),"metrics":app.stats.samples(&app.db),
@@ -146,6 +153,25 @@ async fn metrics(State(app): State<App>) -> impl IntoResponse {
         )],
         app.stats.prometheus(&app.db),
     )
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Placement {
+    table: String,
+    values: Map<String, Value>,
+}
+async fn placement(State(app): State<App>, Json(req): Json<Placement>) -> Result<Json<Value>> {
+    let t = app.db.schema(&req.table).await?;
+    let mut row = vec![None; t.columns.len()];
+    for (name, value) in req.values {
+        let idx = t.index(&name)?;
+        row[idx] = t.columns[idx].kind.from_json(&value)?;
+    }
+    let id = app.db.layout.route(&t.name, &row)?;
+    let g = &app.db.layout.groups[&id];
+    Ok(Json(
+        json!({"group":g.id,"voters":g.voters,"local":g.voters.contains(&app.db.node.node)}),
+    ))
 }
 async fn tables(State(app): State<App>) -> Result<Json<Value>> {
     let schemas = app.db.schemas().await?;
@@ -356,9 +382,12 @@ async fn scan(State(app): State<App>, Json(req): Json<Scan>) -> Result<Response>
             rows.push(table.json(&row));
         }
     }
+    let revisions = cursor.clone();
     let cursor = feed::encode(&app.db, &table.name, &cursor);
-    let result = serde_json::to_vec(&json!({"rows":rows,"cursor":cursor,"truncated":truncated}))
-        .map_err(|_| Fault::internal())?;
+    let result = serde_json::to_vec(
+        &json!({"rows":rows,"cursor":cursor,"truncated":truncated,"revisions":revisions}),
+    )
+    .map_err(|_| Fault::internal())?;
     if result.len() > MAX_RESULT {
         return Err(Fault::too_large());
     }

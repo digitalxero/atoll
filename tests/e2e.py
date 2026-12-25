@@ -25,6 +25,6 @@ if __name__ == "__main__":
             )
         if choices.console:
             subprocess.run(
-                ["node", ROOT / "web/tests/console.mjs"], env=db.pg_env(2),
+                ["node", ROOT / "web/tests/console.mjs"], env={**db.pg_env(2), "NODE_EXTRA_CA_CERTS":str(db.home(2)/"ca.pem")},
                 check=True, timeout=180,
             )

@@ -21,3 +21,6 @@ clients/typescript/dist/
 clients/python/*.egg-info/
 clients/python/build/
 /coverage/
+
+/web/node_modules/
+/web/.results/

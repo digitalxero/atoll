@@ -36,6 +36,8 @@ export interface Group {
   replication_lag: Record<string, number>;
 }
 export interface Status {
+  role: "admin" | "writer" | "reader";
+  otlp: boolean;
   cluster: string;
   version: string;
   node: Peer;
@@ -67,6 +69,7 @@ export interface Scan<T> {
   rows: T[];
   cursor: string;
   truncated: boolean;
+  revisions: Record<string, number>;
 }
 export interface Receipt {
   id: string;
@@ -134,6 +137,13 @@ export class Client {
     signal?: AbortSignal,
   ): Promise<SqlResult> {
     return this.#transport.request("sql", { sql, params }, signal);
+  }
+  placement(
+    table: string,
+    values: Row,
+    signal?: AbortSignal,
+  ): Promise<{ group: number; voters: number[]; local: boolean }> {
+    return this.#transport.request("placement", { table, values }, signal);
   }
   scan<T = Row>(
     table: string,

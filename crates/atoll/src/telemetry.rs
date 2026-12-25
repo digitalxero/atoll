@@ -247,6 +247,9 @@ impl Telemetry {
         self.connections.fetch_add(1, Relaxed);
         Connection(self.clone())
     }
+    pub fn exporting(&self) -> bool {
+        self.export.is_some()
+    }
     pub fn reset_stream(&self) {
         self.resets.fetch_add(1, Relaxed);
     }
