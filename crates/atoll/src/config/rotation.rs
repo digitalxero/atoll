@@ -53,6 +53,8 @@ fn install(home: &Path, name: &str) -> Result<()> {
 /// stopped node. No voter identity, placement, certificate or data changes.
 pub fn rotate_credentials(home: &Path, resume: bool) -> Result<()> {
     let home = home.canonicalize()?;
+    super::identity::settled(&home)?;
+    let _listener = super::identity::offline(&home)?;
     if !resume {
         prepare(&home)?;
     }
@@ -121,12 +123,13 @@ mod tests {
     #[test]
     fn restart_refuses_every_interrupted_activation() {
         let temp = tempfile::tempdir().unwrap();
-        provision(
-            temp.path(),
-            Topology::local(1, 7432).unwrap(),
-            "127.0.0.1".parse().unwrap(),
-        )
-        .unwrap();
+        let mut top = Topology::local(1, 7432).unwrap();
+        top.peers[0].api = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        provision(temp.path(), top, "127.0.0.1".parse().unwrap()).unwrap();
         let home = temp.path().join("node-1");
         let id = Node::load(&home).unwrap().fingerprint();
         for installed in 0..=2 {

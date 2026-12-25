@@ -18,6 +18,9 @@ __pycache__/
 client.toml
 node.toml
 .credentials.*
+.identity.*
+/identities/
+identity.toml
 *.redb
 *.atoll
 metrics.token

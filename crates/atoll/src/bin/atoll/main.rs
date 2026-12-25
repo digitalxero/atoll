@@ -8,6 +8,7 @@ mod bench;
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use anyhow::{Context, Result, ensure};
+use atoll::config::identity::{self, Phase};
 use atoll::{
     config::{Credentials, Node, Topology, provision},
     service,
@@ -60,7 +61,37 @@ enum Credential {
     PgReader,
 }
 #[derive(Subcommand)]
+enum Certificates {
+    /// Generate new CA and node-specific bundles in a new directory.
+    Issue {
+        #[arg(long)]
+        dir: PathBuf,
+    },
+    /// Trust both generations. Complete on every voter before activation.
+    Prepare {
+        #[arg(long)]
+        bundle: PathBuf,
+    },
+    /// Switch this stopped peer to its new leaf certificate and key.
+    Activate {
+        #[arg(long)]
+        bundle: PathBuf,
+    },
+    /// Remove the old CA and pins after all voters have switched.
+    Finalize {
+        #[arg(long)]
+        bundle: PathBuf,
+    },
+    /// Finish an interrupted install before restarting the peer.
+    Resume,
+}
+#[derive(Subcommand)]
 enum Command {
+    /// Issue and apply a rolling replacement of pinned TLS identities.
+    Tls {
+        #[command(subcommand)]
+        command: Certificates,
+    },
     /// Print an editable topology file. No credentials are included.
     Example {
         #[arg(long, default_value_t = 3)]
@@ -260,6 +291,25 @@ async fn main() -> Result<()> {
             service::serve(&home, signal()).await?;
         }
         Command::Serve => service::serve(&home, signal()).await?,
+        Command::Tls { command } => {
+            match command {
+                Certificates::Issue { dir } => identity::issue(&home, &dir)?,
+                Certificates::Prepare { bundle } => {
+                    identity::install(&home, Some((&bundle, Phase::Prepare)))?
+                }
+                Certificates::Activate { bundle } => {
+                    identity::install(&home, Some((&bundle, Phase::Activate)))?
+                }
+                Certificates::Finalize { bundle } => {
+                    identity::install(&home, Some((&bundle, Phase::Finalize)))?
+                }
+                Certificates::Resume => identity::install(&home, None)?,
+            }
+            println!(
+                "TLS operation complete for peer {}",
+                Node::load(&home)?.node
+            );
+        }
         Command::Credential { role } => {
             let c = Credentials::load(&home)?;
             let value = match role {

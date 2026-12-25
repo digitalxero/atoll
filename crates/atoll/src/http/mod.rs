@@ -140,7 +140,7 @@ async fn status(
 ) -> Json<Value> {
     let node = &app.db.node;
     Json(json!({
-        "role":role,"otlp":app.stats.exporting(),
+        "role":role,"otlp":app.stats.exporting(),"tls_phase":node.tls_phase(),
         "version":env!("CARGO_PKG_VERSION"),"cluster":node.cluster,"node":node.me(),
         "peers":node.topology.peers,"groups":app.db.status(),
         "ready":*app.readiness.borrow(),"metrics":app.stats.samples(&app.db),

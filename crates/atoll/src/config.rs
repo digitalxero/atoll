@@ -1,4 +1,5 @@
 //! Bootstrap and immutable cluster topology. Every voter checks the same layout digest.
+pub mod identity;
 mod rotation;
 use crate::{
     error::{Fault, Result as DbResult},
@@ -547,6 +548,8 @@ pub struct Node {
     pub topology: Topology,
     pub access: Access,
     pub pins: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rollover: Option<identity::Rollover>,
     #[serde(default)]
     pub restore: BTreeMap<String, String>,
     #[serde(default = "default_checkpoint")]
@@ -576,6 +579,7 @@ impl Node {
     pub fn load(home: &Path) -> Result<Self> {
         let home = home.canonicalize()?;
         rotation::settled(&home)?;
+        identity::settled(&home)?;
         let mut n: Self =
             toml::from_str(&fs::read_to_string(home.join("node.toml")).context("read node.toml")?)
                 .context("invalid node configuration")?;
@@ -606,9 +610,13 @@ impl Node {
         Sha256::digest(content).into()
     }
     pub fn pinned(&self, id: u64, cert: &CertificateDer<'_>) -> bool {
-        self.pins
-            .get(&id.to_string())
-            .is_some_and(|pin| *pin == hash(cert.as_ref()))
+        let digest = hash(cert.as_ref());
+        let key = id.to_string();
+        self.pins.get(&key) == Some(&digest)
+            || self
+                .rollover
+                .as_ref()
+                .is_some_and(|r| r.alternate.get(&key) == Some(&digest))
     }
     fn validate(&self) -> Result<()> {
         let layout = Layout::build(&self.topology)?;
@@ -644,6 +652,13 @@ impl Node {
                 "invalid or duplicate certificate pin"
             )
         }
+        ensure!(
+            self.pins.len() == self.topology.peers.len(),
+            "unexpected certificate pin"
+        );
+        if let Some(window) = &self.rollover {
+            window.validate(self)?;
+        }
         self.access.atoll.material()?;
         self.access.reader_sql.material()?;
         let mut tokens = BTreeSet::new();
@@ -674,16 +689,28 @@ pub fn install_tls() {
 }
 impl Tls {
     pub fn load(node: &Node) -> Result<Self> {
+        Self::build(
+            node,
+            fs::read(node.home.join("node.pem"))?,
+            &fs::read(node.home.join("node.key"))?,
+            &fs::read(node.home.join("ca.pem"))?,
+        )
+    }
+    fn build(node: &Node, pem: Vec<u8>, private: &[u8], trust: &[u8]) -> Result<Self> {
         install_tls();
-        let pem = fs::read(node.home.join("node.pem"))?;
+        if let Some(window) = &node.rollover {
+            ensure!(hash(trust) == window.trust, "unexpected TLS overlap roots");
+        }
         let certs = CertificateDer::pem_slice_iter(&pem).collect::<Result<Vec<_>, _>>()?;
         ensure!(
-            certs.first().is_some_and(|c| node.pinned(node.node, c)),
+            certs
+                .first()
+                .is_some_and(|c| node.pins.get(&node.node.to_string()) == Some(&hash(c.as_ref()))),
             "certificate is not pinned to this node"
         );
-        let key = PrivateKeyDer::from_pem_slice(&fs::read(node.home.join("node.key"))?)?;
+        let key = PrivateKeyDer::from_pem_slice(private)?;
         let mut roots = RootCertStore::empty();
-        for cert in CertificateDer::pem_slice_iter(&fs::read(node.home.join("ca.pem"))?) {
+        for cert in CertificateDer::pem_slice_iter(trust) {
             roots.add(cert?)?;
         }
         let roots = Arc::new(roots);
@@ -742,25 +769,7 @@ pub(crate) fn make_dir(path: &Path) -> Result<()> {
     builder.create(path)?;
     Ok(())
 }
-pub fn provision(dir: &Path, top: Topology, bind: IpAddr) -> Result<()> {
-    provision_with_recovery(dir, top, bind, &[])
-}
-pub fn provision_with_recovery(
-    dir: &Path,
-    top: Topology,
-    bind: IpAddr,
-    manifests: &[PathBuf],
-) -> Result<()> {
-    install_tls();
-    let restore = crate::engine::backup::recovery_plan(&top, manifests)?;
-    if !dir.exists() {
-        make_dir(dir)?;
-    }
-    ensure!(
-        dir.read_dir()?.next().is_none(),
-        "bootstrap directory must be empty"
-    );
-    let cluster = Uuid::new_v4();
+fn issue(dir: &Path, cluster: Uuid, top: &Topology) -> Result<BTreeMap<String, String>> {
     let mut ca = CertificateParams::new(Vec::new())?;
     ca.distinguished_name
         .push(DnType::CommonName, format!("Atoll {cluster}"));
@@ -776,7 +785,6 @@ pub fn provision_with_recovery(
     let ca_cert = ca.self_signed(&ca_key)?;
     write_private(&dir.join("ca.key"), ca_key.serialize_pem())?;
     write_private(&dir.join("ca.pem"), ca_cert.pem())?;
-    write_private(&dir.join("topology.toml"), toml::to_string_pretty(&top)?)?;
     let issuer = Issuer::new(ca, ca_key);
     let mut pins = BTreeMap::new();
     for p in &top.peers {
@@ -805,6 +813,30 @@ pub fn provision_with_recovery(
         write_private(&home.join("node.pem"), cert.pem())?;
         write_private(&home.join("ca.pem"), ca_cert.pem())?;
     }
+    Ok(pins)
+}
+
+pub fn provision(dir: &Path, top: Topology, bind: IpAddr) -> Result<()> {
+    provision_with_recovery(dir, top, bind, &[])
+}
+pub fn provision_with_recovery(
+    dir: &Path,
+    top: Topology,
+    bind: IpAddr,
+    manifests: &[PathBuf],
+) -> Result<()> {
+    install_tls();
+    let restore = crate::engine::backup::recovery_plan(&top, manifests)?;
+    if !dir.exists() {
+        make_dir(dir)?;
+    }
+    ensure!(
+        dir.read_dir()?.next().is_none(),
+        "bootstrap directory must be empty"
+    );
+    let cluster = Uuid::new_v4();
+    write_private(&dir.join("topology.toml"), toml::to_string_pretty(&top)?)?;
+    let pins = issue(dir, cluster, &top)?;
     for peer in &top.peers {
         let home = dir.join(format!("node-{}", peer.id));
         let credentials = Credentials::generate();
@@ -815,6 +847,7 @@ pub fn provision_with_recovery(
             topology: top.clone(),
             access: Access::new(&credentials)?,
             pins: pins.clone(),
+            rollover: None,
             restore: restore.clone(),
             checkpoint_bytes: default_checkpoint(),
             request_timeout_ms: default_timeout(),

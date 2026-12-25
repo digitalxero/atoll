@@ -5,29 +5,28 @@ to a loopback protobuf receiver with a disposable Authorization header.
 """
 
 import base64
-from contextlib import contextmanager
 import gzip
 import http.client
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
-from pathlib import Path
-from queue import SimpleQueue
 import re
 import shutil
 import subprocess
 import tempfile
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from queue import SimpleQueue
 from threading import Thread
 from urllib.parse import urlencode
 
+from cluster import ROOT, Cluster, eventually, reserve
 from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import (
     ExportMetricsServiceRequest,
 )
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
     ExportTraceServiceRequest,
 )
-
-from cluster import ROOT, Cluster, eventually, reserve
 
 SPEC = ROOT / "deploy/observability"
 TEST_AUTH = base64.b64encode(b"sample:unused").decode()

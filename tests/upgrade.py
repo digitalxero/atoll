@@ -5,8 +5,8 @@ compatible. Use this test to decide whether to permit a rolling transition.
 """
 
 import argparse
-from pathlib import Path
 import uuid
+from pathlib import Path
 
 from cluster import Cluster, eventually
 from failover import client, group
