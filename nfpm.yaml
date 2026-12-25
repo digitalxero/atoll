@@ -1,0 +1,52 @@
+# Built from the exact executable that passed the process checks.
+name: atoll
+arch: amd64
+platform: linux
+version: "${ATOLL_VERSION}"
+version_schema: none
+release: "${ATOLL_REVISION}"
+section: database
+priority: optional
+maintainer: Dj Gilcrease <digitalxero@gmail.com>
+vendor: DigitalXero
+homepage: https://gitlab.com/digitalxero/atoll
+license: MIT
+description: |
+  Atoll distributed database and peer console (preview)
+  Run read/write peers with per-row placement, change feeds, a
+  PostgreSQL-compatible endpoint, OpenTelemetry and the Reef console.
+contents:
+  - src: bin/atoll
+    dst: /usr/bin/atoll
+    file_info:
+      mode: 0755
+  - src: atoll.service
+    dst: /usr/lib/systemd/system/atoll.service
+    file_info:
+      mode: 0644
+  - src: doc/
+    dst: /usr/share/doc/atoll/
+    type: tree
+scripts:
+  preinstall: preinstall.sh
+  postinstall: postinstall.sh
+  preremove: preremove.sh
+  postremove: postremove.sh
+deb:
+  signature:
+    method: debsign
+    type: origin
+    key_file: "${ATOLL_NFPM_KEY}"
+  predepends:
+    - passwd
+rpm:
+  signature:
+    key_file: "${ATOLL_NFPM_KEY}"
+  buildhost: digitalxero
+  group: Applications/Databases
+  summary: Atoll distributed database and peer console (preview)
+overrides:
+  rpm:
+    depends:
+      - shadow-utils
+      - coreutils

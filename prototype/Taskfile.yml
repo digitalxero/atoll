@@ -1,0 +1,55 @@
+version: '3'
+
+tasks:
+  default:
+    desc: List the Atoll prototype commands
+    cmds:
+      - task --list
+
+  install:
+    desc: Install the pinned design tools
+    dir: prototype
+    cmds:
+      - npm ci --no-fund --no-audit
+    sources: [package.json, package-lock.json]
+    generates: [node_modules/.package-lock.json]
+
+  build:
+    desc: Rebuild the Reef site, console, comparison studio, SVG logos and palettes
+    deps: [install]
+    dir: prototype
+    cmds:
+      - npm run build
+
+  test:
+    desc: Check formatting, TypeScript and the demo data model
+    deps: [install]
+    dir: prototype
+    cmds:
+      - npm run format:check
+      - npm run typecheck
+      - npm test
+
+  browser:install:
+    desc: Download the matching Playwright Chromium build
+    deps: [install]
+    dir: prototype
+    cmds:
+      - node_modules/.bin/playwright install chromium
+
+  browser:
+    desc: Exercise the offline prototype in Chromium, Firefox or WebKit
+    deps: [build]
+    dir: prototype
+    env:
+      ENGINE: '{{.ENGINE | default "chromium"}}'
+    cmds:
+      - npm run browser
+
+  check:
+    desc: Test the data model, browser interactions, layouts and accessibility
+    cmds:
+      - task: test
+      - task: browser
+      - cmd: npm --prefix prototype run layout
+      - cmd: npm --prefix prototype run accessibility

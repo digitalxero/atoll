@@ -1,0 +1,250 @@
+# One source revision, one static binary, one protected publisher.
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS && $CI_PIPELINE_SOURCE == "push"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH'
+
+include:
+  - local: .repo-policy/gitlab.yml
+
+stages: [test, package, signing, install, release, deploy]
+
+.linux:
+  stage: test
+  image: docker.io/library/rust:1.93.1-bookworm@sha256:7c4ae649a84014c467d79319bbf17ce2632ae8b8be123ac2fb2ea5be46823f31
+  tags: [saas-linux-medium-amd64]
+  variables:
+    CARGO_INCREMENTAL: "0"
+    CARGO_PROFILE_DEV_DEBUG: "0"
+    CARGO_PROFILE_TEST_DEBUG: "0"
+    GOMAXPROCS: "4"
+    GOWORK: "off"
+    GIT_DEPTH: "0"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH'
+
+rust-workspace:
+  extends: .linux
+  before_script:
+    - apt-get update -qq && apt-get install -y --no-install-recommends cmake
+    - rustup component add rustfmt clippy
+  script:
+    - cargo fmt --all -- --check
+    - cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+    - cargo test --locked --workspace
+    - cargo build --locked --bin atoll
+
+release:prepare:
+  extends: .linux
+  image: &go_image docker.io/library/golang:1.27.5-bookworm@sha256:98a349c745bacbe5a9d82c4bdf1547eae9ce476a7e40a950b9b3fde86dc958f4
+  variables:
+    GIT_STRATEGY: clone
+  before_script:
+    - apt-get update -qq && apt-get install -y --no-install-recommends python3 git
+    - python3 .repo-policy/release.py install
+    - export PATH="$(go env GOPATH)/bin:$PATH"
+    - git fetch --tags origin
+  script:
+    - python3 -m unittest discover -s scripts/release -v
+    - python3 scripts/release/publish.py prepare
+  artifacts:
+    expire_in: 14 days
+    paths: [.dev/release/plan/]
+
+source-security:
+  extends: .linux
+  image: *go_image
+  before_script:
+    - apt-get update -qq && apt-get install -y --no-install-recommends python3 git curl
+    - python3 scripts/release/tools.py security inventory
+    - export PATH="$PWD/.dev/tools:$PATH" GOBIN="$PWD/.dev/tools"
+    - go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
+    - go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+    - go install github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.12.0
+  script:
+    - python3 scripts/release/security.py
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths: [.dev/security/report.json, .dev/security/*.spdx.json, .dev/security/*.cdx.json]
+
+server-candidate:
+  extends: .linux
+  timeout: 1h
+  before_script:
+    - apt-get update -qq && apt-get install -y --no-install-recommends python3-venv postgresql-client musl-tools cmake openjdk-17-jdk-headless
+    - rustup target add x86_64-unknown-linux-musl
+    - python3 -m venv .dev/qa
+    - .dev/qa/bin/pip install -r tests/requirements.txt
+    - python3 scripts/release/tools.py receivers cloud jdbc
+    - export PATH="$PWD/.dev/tools:$PATH"
+  script:
+    - mkdir /cargo /target
+    - CARGO_HOME=/cargo CARGO_TARGET_DIR=/target python3 scripts/release/candidate.py compile
+    - python3 scripts/release/candidate.py check --python .dev/qa/bin/python3
+    - >-
+      ATOLL_BIN="$PWD/.dev/release/candidate/atoll" python3 tests/benchmark.py --insert
+      --workers 6 --shards 3 --batch 1 --pipeline 128 --seconds 5 --out .dev/release/candidate/traffic.json
+  artifacts:
+    expire_in: 14 days
+    paths: [.dev/release/candidate/]
+
+site:check:
+  extends: .linux
+  image: &browser_image docker.io/library/node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
+  needs: [server-candidate]
+  variables:
+    CHROME_PATH: /usr/bin/chromium
+  before_script:
+    - apt-get update -qq && apt-get install -y --no-install-recommends ca-certificates chromium git python3
+    - npm ci --ignore-scripts --no-audit --no-fund --prefix web
+  script:
+    - npm ci --ignore-scripts --no-audit --no-fund --prefix tests/node-pg
+    - npm --prefix web run typecheck
+    - npm --prefix web run format:check
+    - npm --prefix web run verify
+    - npm --prefix web run site
+    - node web/tests/site.mjs
+    - ATOLL_BIN="$PWD/.dev/release/candidate/atoll" python3 tests/e2e.py --node-pg --console
+  artifacts:
+    expire_in: 14 days
+    paths: [public/]
+
+clients:go:
+  extends: .linux
+  image: *go_image
+  needs: [server-candidate]
+  before_script:
+    - apt-get update -qq && apt-get install -y --no-install-recommends python3 git
+  script:
+    - cd clients/go && go mod tidy -diff && go vet ./... && cd ../..
+    - cd tests/pgx && go mod tidy -diff && go vet ./... && cd ../..
+    - ATOLL_BIN="$PWD/.dev/release/candidate/atoll" python3 tests/e2e.py --pgx
+    - python3 scripts/release/sdks.py go
+  artifacts:
+    expire_in: 14 days
+    paths: [.dev/release/sdks/go/]
+
+clients:rust:
+  extends: .linux
+  needs: [server-candidate]
+  before_script:
+    - apt-get update -qq && apt-get install -y --no-install-recommends cmake python3
+  script:
+    - python3 scripts/release/sdks.py rust
+  artifacts:
+    expire_in: 14 days
+    paths: [.dev/release/sdks/rust/]
+
+clients:web:
+  extends: .linux
+  image: *browser_image
+  needs: [server-candidate]
+  before_script:
+    - apt-get update -qq && apt-get install -y --no-install-recommends ca-certificates git python3-venv
+    - python3 -m venv .dev/qa
+    - npm ci --ignore-scripts --no-audit --no-fund --prefix clients/typescript
+  script:
+    - .dev/qa/bin/python3 scripts/release/sdks.py typescript python
+  artifacts:
+    expire_in: 14 days
+    paths: [.dev/release/sdks/typescript/, .dev/release/sdks/python/]
+
+package:linux:
+  extends: .linux
+  stage: package
+  needs: [server-candidate]
+  before_script:
+    - apt-get update -qq && apt-get install -y --no-install-recommends python3
+    - python3 scripts/release/tools.py packaging inventory
+    - export PATH="$PWD/.dev/tools:$PATH"
+  script:
+    - python3 scripts/release/packages.py
+    - python3 scripts/release/image.py
+  artifacts:
+    expire_in: 14 days
+    paths: [.dev/release/packages/, .dev/release/image/]
+
+.distribution:
+  extends: .linux
+  image: *go_image
+  before_script:
+    - apt-get update -qq && apt-get install -y --no-install-recommends apt-utils binutils createrepo-c curl git gnupg openssl python3 rpm
+    - python3 scripts/release/tools.py packaging distribution
+    - export PATH="$PWD/.dev/tools:$PATH" LC_ALL=C
+
+distribution:check:
+  extends: .distribution
+  stage: signing
+  needs: [server-candidate, "package:linux"]
+  script:
+    - python3 scripts/release/distribution.py
+  artifacts:
+    expire_in: 1 day
+    paths: [.dev/release/rehearsal/repo/, .dev/release/rehearsal/verified.json]
+
+.install:
+  extends: .linux
+  stage: install
+  needs: [server-candidate, "package:linux"]
+  script:
+    - ATOLL_DISPOSABLE=1 bash scripts/release/install.sh "$FORMAT" .dev/release
+
+install:deb:
+  extends: .install
+  image: &deb_image docker.io/library/debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
+  variables:
+    FORMAT: deb
+
+install:rpm:
+  extends: .install
+  image: docker.io/rockylinux/rockylinux:9@sha256:7b2eba7b6bf1c5c93f343c5f03a582e4e32ffd7c19187010c6aa2a848bce295a
+  variables:
+    FORMAT: rpm
+
+.repository:
+  needs: [server-candidate, "distribution:check"]
+  script:
+    - ATOLL_DISPOSABLE=1 bash scripts/release/install.sh "$FORMAT" .dev/release "file://$PWD/.dev/release/rehearsal/repo"
+
+repository:deb:
+  extends: ["install:deb", .repository]
+
+repository:rpm:
+  extends: ["install:rpm", .repository]
+
+# A stage barrier waits for every check. No keys in ordinary build or test jobs.
+release:preview:
+  extends: .distribution
+  stage: release
+  resource_group: release
+  environment:
+    name: release
+    action: prepare
+  dependencies: ["release:prepare", source-security, server-candidate, "clients:go", "clients:rust", "clients:web", "package:linux"]
+  variables:
+    GIT_STRATEGY: clone
+  script:
+    - python3 scripts/release/publish.py publish
+  artifacts:
+    expire_in: never
+    paths: [.dev/release/plan/, .dev/release/candidate/traffic.json]
+  rules: &publish_rules
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $ATOLL_RELEASE =~ /^v[0-9]+\.[0-9]+\.[0-9]+-preview\.[1-9][0-9]*$/'
+
+site:deploy:
+  stage: deploy
+  image: *deb_image
+  resource_group: pages
+  dependencies: ["site:check"]
+  rules: *publish_rules
+  environment:
+    name: pages
+    url: $CI_PAGES_URL
+  script:
+    - test -s public/index.html && test -s public/demo/index.html && test -s public/docs/install.html
+  pages:
+    publish: public

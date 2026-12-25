@@ -5,15 +5,23 @@
 import argparse
 import hashlib
 import os
-from pathlib import Path
 import platform
 import shutil
 import subprocess
 import tarfile
 import tempfile
-
+from pathlib import Path
 
 RELEASES = {
+    "jdbc": [
+        (
+            "org.postgresql",
+            "42.7.15",
+            "postgresql-42.7.15.jar",
+            "9776fca62dfc84f312d5c1aff9791f6f3cf56d518a8eca4a3a8dca7a95ef8881",
+            ["postgresql.jar"],
+        )
+    ],
     "packaging": [
         (
             "goreleaser/nfpm",
@@ -95,6 +103,8 @@ RELEASES = {
 def install(destination, repo, version, name, digest, binaries):
     url = f"https://github.com/{repo}/releases/download/v{version}/{name}"
     print(f"Verifying {name}", flush=True)
+    if repo == "org.postgresql":
+        url = f"https://repo.maven.apache.org/maven2/org/postgresql/postgresql/{version}/{name}"
     with tempfile.TemporaryDirectory(dir=destination) as tmp:
         archive = Path(tmp) / "upstream"
         subprocess.run(
@@ -123,7 +133,7 @@ def install(destination, repo, version, name, digest, binaries):
                 raise RuntimeError(f"{name} SHA-256 mismatch")
         if not name.endswith(".tar.gz"):
             (binary,) = binaries
-            archive.chmod(0o755)
+            archive.chmod(0o644 if name.endswith(".jar") else 0o755)
             archive.replace(destination / binary)
             return
         with tarfile.open(archive) as tar:

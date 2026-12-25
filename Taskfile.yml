@@ -1,55 +1,142 @@
 version: '3'
 
+includes:
+  design:
+    taskfile: ./prototype/Taskfile.yml
+
+vars:
+  QA: '{{.ROOT_DIR}}/.dev/qa/bin/python3'
+  TOOLS: '{{.ROOT_DIR}}/.dev/tools'
+
+env:
+  GOWORK: 'off'
+  PATH: '{{.TOOLS}}:{{.PATH}}'
+
 tasks:
   default:
-    desc: List the Atoll prototype commands
-    cmds:
-      - task --list
-
-  install:
-    desc: Install the pinned design tools
-    dir: prototype
-    cmds:
-      - npm ci --no-fund --no-audit
-    sources: [package.json, package-lock.json]
-    generates: [node_modules/.package-lock.json]
+    desc: Show available development and release checks
+    cmds: [task --list]
 
   build:
-    desc: Rebuild the Reef site, console, comparison studio, SVG logos and palettes
-    deps: [install]
-    dir: prototype
+    desc: Compile the release server with the checked-in Reef console
     cmds:
-      - npm run build
+      - cargo build --locked --release --bin atoll
 
   test:
-    desc: Check formatting, TypeScript and the demo data model
-    deps: [install]
-    dir: prototype
+    desc: Run the entire Rust workspace suite
     cmds:
-      - npm run format:check
-      - npm run typecheck
-      - npm test
+      - cargo test --locked --workspace
 
-  browser:install:
-    desc: Download the matching Playwright Chromium build
-    deps: [install]
-    dir: prototype
+  lint:
+    desc: Check formatting, lints, dependency metadata and repository policy
     cmds:
-      - node_modules/.bin/playwright install chromium
+      - cargo fmt --all -- --check
+      - cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - (cd clients/go && go mod tidy -diff && go vet ./...)
+      - (cd tests/pgx && go mod tidy -diff && go vet ./...)
+      - python3 .repo-policy/check.py
+      - python3 -m unittest discover -s scripts/release -v
 
-  browser:
-    desc: Exercise the offline prototype in Chromium, Firefox or WebKit
-    deps: [build]
-    dir: prototype
+  web:install:
+    desc: Install pinned web and driver dependencies
+    sources:
+      - web/package*.json
+      - clients/typescript/package*.json
+      - tests/node-pg/package*.json
+    generates:
+      - web/node_modules/.package-lock.json
+      - clients/typescript/node_modules/.package-lock.json
+      - tests/node-pg/node_modules/.package-lock.json
+    cmds:
+      - npm ci --prefix web --ignore-scripts --no-audit --no-fund
+      - npm ci --prefix clients/typescript --ignore-scripts --no-audit --no-fund
+      - npm ci --prefix tests/node-pg --ignore-scripts --no-audit --no-fund
+
+  setup:
+    desc: Prepare Python, Chromium, PostgreSQL JDBC and telemetry test tools on Linux x86-64
+    deps: [web:install]
+    cmds:
+      - python3 -m venv .dev/qa
+      - '"{{.QA}}" -m pip install -r tests/requirements.txt'
+      - python3 scripts/release/tools.py receivers cloud jdbc
+      - if [ -z "$CHROME_PATH" ]; then web/node_modules/.bin/playwright install chromium; fi
+
+  console:
+    desc: Rebuild the console embedded by cargo build
+    deps: [web:install]
+    cmds:
+      - npm --prefix web run console
+
+  site:
+    desc: Build the static GitLab Pages site and console sandbox in public/
+    deps: [web:install]
+    cmds:
+      - npm --prefix web run site
+
+  web:check:
+    desc: Verify the embedded bundle, static site, navigation and accessibility
+    deps: [site]
+    cmds:
+      - npm --prefix web run typecheck
+      - npm --prefix web run format:check
+      - npm --prefix web run verify
+      - node web/tests/site.mjs
+
+  integration:
+    desc: Exercise peers, crash recovery, identity, drivers, clients, telemetry and Reef
+    deps: [build, web:install]
     env:
-      ENGINE: '{{.ENGINE | default "chromium"}}'
+      ATOLL_BIN: '{{.ROOT_DIR}}/target/release/atoll'
+    preconditions:
+      - sh: test -x "{{.QA}}" && command -v psql && command -v java && command -v otelcol-contrib
+        msg: Run task setup and ensure psql and a JDK are on PATH first
     cmds:
-      - npm run browser
+      - '"{{.QA}}" tests/failover.py'
+      - '"{{.QA}}" tests/recovery.py'
+      - '"{{.QA}}" tests/pipeline.py'
+      - '"{{.QA}}" tests/credentials.py'
+      - '"{{.QA}}" tests/identity.py'
+      - '"{{.QA}}" tests/observability.py'
+      - '"{{.QA}}" tests/collectors.py'
+      - '"{{.QA}}" tests/e2e.py --drivers --pgx --node-pg --jdbc --sdks go typescript python --console'
 
   check:
-    desc: Test the data model, browser interactions, layouts and accessibility
+    desc: Run the local quality gates including real peers and browser tests
     cmds:
+      - task: lint
       - task: test
-      - task: browser
-      - cmd: npm --prefix prototype run layout
-      - cmd: npm --prefix prototype run accessibility
+      - task: web:check
+      - task: integration
+
+  bench:
+    desc: Benchmark three disposable peers and verify every replica after SIGKILL
+    deps: [build]
+    env:
+      ATOLL_BIN: '{{.ROOT_DIR}}/target/release/atoll'
+    cmds:
+      - python3 tests/benchmark.py {{.CLI_ARGS}}
+
+  release:tools:
+    desc: Install the pinned release and security tools for Linux x86-64
+    cmds:
+      - python3 .repo-policy/release.py install
+      - python3 scripts/release/tools.py packaging distribution inventory security
+      - GOBIN="{{.TOOLS}}" go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
+      - GOBIN="{{.TOOLS}}" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+      - GOBIN="{{.TOOLS}}" go install github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.12.0
+
+  security:
+    desc: Scan sources, history, dependencies and reachable Go code and generate SBOMs
+    cmds:
+      - python3 scripts/release/security.py
+
+  release:plan:
+    desc: Prepare preview notes and validate the version without publishing
+    cmds:
+      - python3 scripts/release/publish.py prepare
+
+  release:containers:
+    desc: Verify a compiled OCI candidate with rootless Podman including three isolated peers
+    cmds:
+      - python3 tests/container.py {{.CLI_ARGS}}
+      - python3 tests/container_cluster.py {{.CLI_ARGS}}

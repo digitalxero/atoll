@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
 """Run the source and test dependency gates. Never upload code to a scanner."""
 
-from collections import Counter
 import json
 
 # Adapted from digitalxero/rustty-rabbit (MIT). See docs/release.md.
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-
+from collections import Counter
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = Path(os.environ.get("ATOLL_REPORT_DIR", ROOT / ".dev/security")).resolve()
@@ -106,6 +105,8 @@ def inventory(source):
     if not {
         "Cargo.lock",
         "clients/go/go.mod",
+        "tests/pgx/go.mod",
+        "tests/node-pg/package-lock.json",
         "web/package-lock.json",
         "clients/typescript/package-lock.json",
     }.issubset({r["Target"] for r in results}):
@@ -234,6 +235,9 @@ def main():
     result = "FAIL" if failed else "PASS"
     summary = dict(
         gate=result,
+        commit=subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+        ).strip(),
         totals=dict(totals),
         findings=list(FINDINGS.values()),
         scanners=["gitleaks", "trivy", "govulncheck", "gosec"],

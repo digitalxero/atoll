@@ -157,7 +157,7 @@ class Client:
     def pipeline(self, writes: Sequence[Row]) -> list[dict[str, Any]]:
         """Independent results in submission order. Supply a request_id per write."""
         ids = [str(UUID(str(w["request_id"]))) for w in writes]
-        payload = [dict(w, request_id=rid) for w, rid in zip(writes, ids)]
+        payload = [dict(w, request_id=rid) for w, rid in zip(writes, ids, strict=True)]
         results = self._json("pipeline", {"writes": payload})["results"]
         if [r["id"] for r in results] != ids:
             raise ConnectionError("mismatched pipeline response")

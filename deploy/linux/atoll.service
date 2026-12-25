@@ -1,0 +1,37 @@
+[Unit]
+Description=Atoll database (preview)
+Documentation=file:/usr/share/doc/atoll/docs/operations.md
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/var/lib/atoll
+
+[Service]
+Type=simple
+User=atoll
+Group=atoll
+WorkingDirectory=/var/lib/atoll
+UMask=0077
+ExecStart=/usr/bin/atoll run --dir /var/lib/atoll
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=120s
+LimitNOFILE=65536
+TasksMax=2048
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/atoll
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target
