@@ -1,6 +1,12 @@
 #![forbid(unsafe_code)]
 mod bench;
 
+// Network tasks and voter threads allocate concurrently. Keep the musl
+// release's allocator private to the binary so SDK consumers keep their own.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use anyhow::{Context, Result, ensure};
 use atoll::{
     config::{Credentials, Node, Topology, provision},

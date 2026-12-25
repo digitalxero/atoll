@@ -61,6 +61,9 @@ uuid.workspace = true
 [target.'cfg(unix)'.dependencies]
 rustix = {version = "1", features = ["time","fs"]}
 
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = "3.7.3"
+
 [dev-dependencies]
 tempfile = "3"
 tokio-postgres = {version = "0.7", features = ["with-serde_json-1", "with-uuid-1", "with-chrono-0_4"]}
