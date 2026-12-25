@@ -39,6 +39,12 @@ class ClientTests(unittest.TestCase):
         with self.assertRaises(AtollError) as error:
             db.write("orders", "insert", [row])
         self.assertEqual(error.exception.code, "23505")
+        outcome = db.pipeline([
+            {"table": "orders", "mode": mode, "rows": [row], "request_id": uuid.uuid4()}
+            for mode in ("insert", "upsert")
+        ])
+        self.assertEqual(outcome[0]["code"], "23505")
+        self.assertEqual(outcome[1]["affected"], 1)
         db.transaction([{"table": "orders", "mode": "delete", "rows": [key]}])
         self.assertFalse(db.scan("orders", key)["rows"])
 

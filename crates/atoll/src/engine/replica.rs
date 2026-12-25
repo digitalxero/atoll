@@ -33,7 +33,7 @@ type Evaluate = Box<dyn FnOnce(DbResult<&Machine>) + Send>;
 type Reply<T> = oneshot::Sender<DbResult<T>>;
 struct Proposal {
     until: Instant,
-    tx: Reply<Receipt>,
+    tx: Reply<Vec<DbResult<Receipt>>>,
     _permit: OwnedSemaphorePermit,
 }
 struct Read {
@@ -50,6 +50,7 @@ enum Request {
 #[derive(Clone, Debug)]
 pub enum Notice {
     Change(Arc<Event>),
+    Pipeline(Arc<Vec<Arc<Event>>>),
     Reset,
 }
 #[derive(Clone, Default, Debug, Serialize)]
@@ -96,7 +97,13 @@ impl Handle {
             .map_err(|_| Fault::unavailable())?
             .map_err(|_| Fault::unavailable())?
     }
-    pub async fn write(&self, data: Vec<u8>) -> DbResult<Receipt> {
+    pub async fn write(&self, frames: Vec<Vec<u8>>) -> DbResult<Vec<DbResult<Receipt>>> {
+        let slices = frames.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        let data = postcard::to_stdvec(&slices).map_err(|_| Fault::internal())?;
+        drop(frames);
+        if data.len() > MAX_COMMAND {
+            return Err(Fault::too_large());
+        }
         let permit = self
             .budget
             .clone()
@@ -338,34 +345,53 @@ impl Replica {
             if entry.data.is_empty() {
                 continue;
             }
-            let (tx, rest): (Transaction, &[u8]) =
-                postcard::take_from_bytes(&entry.data).context("invalid committed data")?;
-            ensure!(rest.is_empty(), "trailing transaction data");
-            let drop = matches!(&tx.action, Action::Schema { drop,.. } if !drop.is_empty());
-            let hash = Sha256::digest(&entry.data).into();
-            let result = self.machine.apply(
-                &self.layout,
-                self.group.id,
-                entry.index,
-                tx,
-                hash,
-                entry.data.len(),
+            let (frames, tail): (Vec<&[u8]>, _) = postcard::take_from_bytes(&entry.data)?;
+            ensure!(
+                tail.is_empty() && (1..=super::state::MAX_PIPELINE).contains(&frames.len()),
+                "invalid committed frame"
             );
-            if let Some(e) = result.event {
-                let _ = self.events.send(Notice::Change(e));
+            let mut outcomes = Vec::with_capacity(frames.len());
+            let mut changes = Vec::new();
+            let mut reset = false;
+            for frame in frames {
+                let (tx, rest): (Transaction, &[u8]) =
+                    postcard::take_from_bytes(frame).context("invalid committed data")?;
+                ensure!(rest.is_empty(), "trailing transaction data");
+                let drop = matches!(&tx.action,Action::Schema{drop,..} if !drop.is_empty());
+                // Revisions count successful transactions, not Raft frames.
+                // Isolated failures and repeated IDs do not advance the cursor.
+                let revision = self
+                    .machine
+                    .revision
+                    .checked_add(1)
+                    .context("revision overflow")?;
+                let result = self.machine.apply(
+                    &self.layout,
+                    self.group.id,
+                    revision,
+                    tx,
+                    Sha256::digest(frame).into(),
+                    frame.len(),
+                );
+                if let Some(event) = result.event {
+                    changes.push(event);
+                }
+                reset |= drop && self.machine.revision == revision;
+                outcomes.push(result.receipt);
             }
-            if drop
-                && result
-                    .receipt
-                    .as_ref()
-                    .is_ok_and(|r| r.index == entry.index)
-            {
+            if reset {
                 let _ = self.events.send(Notice::Reset);
+            } else if changes.len() == 1 {
+                let _ = self
+                    .events
+                    .send(Notice::Change(changes.pop().expect("one event")));
+            } else if !changes.is_empty() {
+                let _ = self.events.send(Notice::Pipeline(Arc::new(changes)));
             }
             if let Ok(key) = Uuid::from_slice(&entry.context)
                 && let Some(proposal) = self.writes.remove(&key)
             {
-                let _ = proposal.tx.send(result.receipt);
+                let _ = proposal.tx.send(Ok(outcomes));
             }
         }
         Ok(())

@@ -1,7 +1,7 @@
 use super::{client, print};
 use anyhow::{Result, ensure};
 use atoll::config::{Node, stripe};
-use atoll_client::Mode;
+use atoll_client::{Mode, Outcome, Write};
 use serde::Serialize;
 use serde_json::json;
 use std::{
@@ -19,6 +19,9 @@ pub(super) struct Options {
     workers: usize,
     #[arg(long, default_value_t = 1024)]
     batch: usize,
+    /// Independent transactions in one HTTPS request and replicated frame.
+    #[arg(long, default_value_t = 1)]
+    pipeline: usize,
     #[arg(long, default_value_t = 10)]
     seconds: u64,
     /// Insert new keys on every request. By default update a fixed working set.
@@ -36,12 +39,15 @@ pub(super) async fn run(home: &Path, options: Options) -> Result<()> {
         more,
         workers,
         batch,
+        pipeline,
         seconds,
         insert,
     } = options;
     ensure!(
         (1..=512).contains(&workers)
             && (1..=65536).contains(&batch)
+            && (1..=2048).contains(&pipeline)
+            && batch * pipeline <= 65536
             && (1..=86400).contains(&seconds)
             && workers > more.len(),
         "invalid workers, batch size or duration"
@@ -81,22 +87,46 @@ pub(super) async fn run(home: &Path, options: Options) -> Result<()> {
                 let begin = Instant::now();
                 let value = format!("atoll-{:010}", times.len());
                 let first = if insert { count } else { 0 };
-                let rows = (first..first + batch)
-                    .map(|id| Row {
-                        bucket: &bucket,
-                        id: id as i64,
-                        value: &value,
-                    })
-                    .collect::<Vec<_>>();
-                let receipt = client
-                    .write(
-                        "kv",
-                        if insert { Mode::Insert } else { Mode::Upsert },
-                        &rows,
-                    )
-                    .await?;
-                ensure!(receipt.affected == batch as u64, "incorrect write count");
-                count += batch;
+                let rows = |start: usize| {
+                    (start..start + batch)
+                        .map(|id| Row {
+                            bucket: &bucket,
+                            id: id as i64,
+                            value: &value,
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let mode = if insert { Mode::Insert } else { Mode::Upsert };
+                if pipeline == 1 {
+                    let receipt = client.write("kv", mode, &rows(first)).await?;
+                    ensure!(receipt.affected == batch as u64, "incorrect write count");
+                } else {
+                    let writes = (0..pipeline)
+                        .map(|i| Write {
+                            table: "kv".into(),
+                            mode: mode.clone(),
+                            rows: rows(first + i * batch),
+                            request_id: Uuid::new_v4(),
+                            expect: None,
+                        })
+                        .collect::<Vec<_>>();
+                    let mut prev = 0;
+                    for outcome in client.pipeline(&writes).await? {
+                        match outcome {
+                            Outcome::Committed(r) => {
+                                ensure!(
+                                    r.affected == batch as u64 && r.index > prev,
+                                    "incorrect write count or order"
+                                );
+                                prev = r.index;
+                            }
+                            Outcome::Rejected { code, message, .. } => {
+                                anyhow::bail!("{code} {message}")
+                            }
+                        }
+                    }
+                }
+                count += batch * pipeline;
                 times.push(begin.elapsed().as_micros() as u64);
             }
             Ok::<_, anyhow::Error>(times)
@@ -110,10 +140,15 @@ pub(super) async fn run(home: &Path, options: Options) -> Result<()> {
     ensure!(!times.is_empty(), "no commits");
     times.sort_unstable();
     let percentile = |p: usize| times[(times.len() - 1) * p / 100] as f64 / 1000.;
-    print(
-        json!({"transport":"https/json","peers":clients.len(),"workers":workers,"batch":batch,
-        "mode":if insert{"insert"}else{"upsert"},"seconds":elapsed,"acknowledged_rows":times.len()*batch,
-        "commits":times.len(),"rows_per_second":(times.len()*batch) as f64/elapsed,"transactions_per_second":times.len() as f64/elapsed,
-        "milliseconds":{"p50":percentile(50),"p95":percentile(95),"p99":percentile(99),"max":percentile(100)}}),
-    )
+    let commits = times.len() * pipeline;
+    print(json!({
+        "transport":"https/json", "peers":clients.len(), "workers":workers,
+        "rows_per_transaction":batch, "transactions_per_request":pipeline,
+        "requests":times.len(), "mode":if insert{"insert"}else{"upsert"},
+        "seconds":elapsed, "acknowledged_rows":commits*batch, "commits":commits,
+        "rows_per_second":(commits*batch) as f64/elapsed,
+        "transactions_per_second":commits as f64/elapsed,
+        "request_milliseconds":{"p50":percentile(50),"p95":percentile(95),
+            "p99":percentile(99),"max":percentile(100)}
+    }))
 }

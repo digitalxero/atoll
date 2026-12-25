@@ -61,7 +61,7 @@ async fn authorize(State(app): State<App>, mut req: Request, next: Next) -> Resp
     let path = req.uri().path();
     let (required, name) = match path {
         "/metrics" => (Role::Metrics, "http.read"),
-        "/v1/write" | "/v1/transaction" => (Role::Writer, "http.write"),
+        "/v1/write" | "/v1/transaction" | "/v1/pipeline" => (Role::Writer, "http.write"),
         "/v1/sql" => (Role::Reader, "http.sql"),
         p if p.starts_with("/v1/admin/") => (Role::Admin, "http.admin"),
         p if p.starts_with("/v1/changes/") => (Role::Reader, "http.changes"),
@@ -111,6 +111,7 @@ fn router(app: App) -> Router {
         .route("/v1/scan", post(scan))
         .route("/v1/sql", post(sql))
         .route("/v1/write", post(write))
+        .route("/v1/pipeline", post(pipeline))
         .route("/v1/transaction", post(transaction))
         .route("/v1/changes/{table}", get(feed::changes))
         .route("/v1/admin/backup", post(backup))
@@ -238,6 +239,52 @@ async fn write(state: State<App>, Json(req): Json<Write>) -> Result<Json<Receipt
     )
     .await
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pipeline {
+    writes: Vec<Write>,
+}
+
+async fn pipeline(State(app): State<App>, Json(req): Json<Pipeline>) -> Result<Json<Value>> {
+    if req.writes.len() > crate::engine::state::MAX_PIPELINE
+        || req.writes.iter().map(|w| w.rows.len()).sum::<usize>() > MAX_ROWS
+    {
+        return Err(Fault::too_large());
+    }
+    let mut writes = Vec::with_capacity(req.writes.len());
+    let mut ids = Vec::with_capacity(req.writes.len());
+    for w in req.writes {
+        let t = app.db.schema(&w.table).await?;
+        let rows = w
+            .rows
+            .into_iter()
+            .map(|row| t.json_row(&row, w.mode == Mode::Delete).map(Arc::new))
+            .collect::<Result<Vec<_>>>()?;
+        ids.push(w.request_id);
+        writes.push(Transaction {
+            id: w.request_id,
+            expect: w.expect,
+            action: Action::Apply(vec![Batch {
+                table: w.table,
+                mode: w.mode,
+                rows,
+            }]),
+        });
+    }
+    let results = app
+        .db
+        .pipeline(writes)
+        .await?
+        .into_iter()
+        .zip(ids)
+        .map(|(outcome, id)| match outcome {
+            Ok(receipt) => json!(receipt),
+            Err(error) => json!({"id":id,"code":error.code,"message":error.message}),
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(json!({"results":results})))
+}
+
 async fn transaction(State(app): State<App>, Json(req): Json<Atomic>) -> Result<Json<Receipt>> {
     if req.batches.len() > 1024
         || req.batches.iter().map(|b| b.rows.len()).sum::<usize>() > MAX_ROWS

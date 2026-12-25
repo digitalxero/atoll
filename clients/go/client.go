@@ -43,6 +43,8 @@ type Client interface {
 	Scan(ctx context.Context, table string, filter map[string]any, limit int) (map[string]any, error)
 	Write(ctx context.Context, table, mode string, rows []map[string]any, requestID string) (Receipt, error)
 	Transaction() TransactionBuilder
+	Pipeline(ctx context.Context, writes []map[string]any) ([]map[string]any, error)
+	Backup(ctx context.Context, groups ...uint64) (map[string]any, error)
 	Changes(ctx context.Context, table, cursor string, snapshot bool) (Stream, error)
 	Checkpoint(context.Context) (map[string]any, error)
 	Transfer(ctx context.Context, group, target uint64) (map[string]any, error)
@@ -211,6 +213,35 @@ func (c *client) Scan(ctx context.Context, table string, filter map[string]any, 
 		filter = map[string]any{}
 	}
 	return send[map[string]any](ctx, c, "scan", map[string]any{"table": table, "filter": filter, "limit": limit})
+}
+func (c *client) Backup(ctx context.Context, groups ...uint64) (map[string]any, error) {
+	if groups == nil {
+		groups = []uint64{}
+	}
+	return send[map[string]any](ctx, c, "admin/backup", map[string]any{"groups": groups})
+}
+func (c *client) Pipeline(ctx context.Context, writes []map[string]any) ([]map[string]any, error) {
+	ids := make([]string, len(writes))
+	for i, write := range writes {
+		id, ok := write["request_id"].(string)
+		if !ok || id == "" {
+			return nil, errors.New("supply request_id for each write")
+		}
+		ids[i] = strings.ToLower(id)
+	}
+	result, err := send[struct{ Results []map[string]any }](ctx, c, "pipeline", map[string]any{"writes": writes})
+	if err != nil {
+		return nil, err
+	}
+	if len(result.Results) != len(ids) {
+		return nil, errors.New("incomplete pipeline response")
+	}
+	for i, r := range result.Results {
+		if r["id"] != ids[i] {
+			return nil, errors.New("mismatched pipeline response")
+		}
+	}
+	return result.Results, nil
 }
 func (c *client) Checkpoint(ctx context.Context) (map[string]any, error) {
 	return send[map[string]any](ctx, c, "admin/checkpoint", map[string]any{})

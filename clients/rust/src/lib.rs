@@ -41,6 +41,27 @@ pub struct Batch<T = Value> {
     pub mode: Mode,
     pub rows: Vec<T>,
 }
+/// One independent operation in a pipeline. Generate its ID before submitting
+/// and reuse the same ID and payload for any retry.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Write<T = Value> {
+    pub table: String,
+    pub mode: Mode,
+    pub rows: Vec<T>,
+    pub request_id: Uuid,
+    pub expect: Option<u64>,
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum Outcome {
+    Committed(Receipt),
+    Rejected {
+        id: Uuid,
+        code: String,
+        message: String,
+    },
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Scan<T = Value> {
     pub rows: Vec<T>,
@@ -201,6 +222,36 @@ impl Client {
                 }),
         )
         .await
+    }
+    /// Independent, ordered operations. Constraint failures are returned per
+    /// write. Validation errors before submission reject the entire request.
+    pub async fn pipeline<T: Serialize>(&self, writes: &[Write<T>]) -> Result<Vec<Outcome>> {
+        #[derive(Serialize)]
+        struct Request<'a, T> {
+            writes: &'a [Write<T>],
+        }
+        #[derive(Deserialize)]
+        struct Response {
+            results: Vec<Outcome>,
+        }
+        let response: Response = self
+            .send(
+                self.request(reqwest::Method::POST, "/v1/pipeline")
+                    .json(&Request { writes }),
+            )
+            .await?;
+        ensure!(
+            response.results.len() == writes.len(),
+            "incomplete pipeline response"
+        );
+        for (write, result) in writes.iter().zip(&response.results) {
+            let id = match result {
+                Outcome::Committed(r) => r.id,
+                Outcome::Rejected { id, .. } => *id,
+            };
+            ensure!(id == write.request_id, "mismatched pipeline receipt");
+        }
+        Ok(response.results)
     }
     /// All batches must belong to one replication group.
     pub async fn transaction<T: Serialize>(

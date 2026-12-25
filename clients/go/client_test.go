@@ -84,6 +84,13 @@ func TestLivePeer(t *testing.T) {
 	require.ErrorAs(t, err, &fault)
 	assert.Equal(t, "23505", fault.Code())
 	assert.Equal(t, 409, fault.Status())
+	outcomes, err := db.Pipeline(ctx, []map[string]any{
+		{"table": "orders", "mode": "insert", "rows": rows, "request_id": atoll.NewRequestID()},
+		{"table": "orders", "mode": "upsert", "rows": rows, "request_id": atoll.NewRequestID()},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "23505", outcomes[0]["code"])
+	assert.Contains(t, outcomes[1], "index")
 	removed, err := db.Write(ctx, "orders", "delete", []map[string]any{key}, "")
 	require.NoError(t, err)
 	assert.Equal(t, uint64(1), removed.Affected())

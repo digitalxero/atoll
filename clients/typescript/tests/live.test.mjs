@@ -68,6 +68,16 @@ test(
       db.write("orders", "insert", [row]),
       (err) => err instanceof AtollError && err.code === "23505",
     );
+    const outcome = await db.pipeline(
+      ["insert", "upsert"].map((mode) => ({
+        table: "orders",
+        mode,
+        rows: [row],
+        request_id: crypto.randomUUID(),
+      })),
+    );
+    assert.equal(outcome[0].code, "23505");
+    assert.equal(outcome[1].affected, 1);
     const deleted = await db.transaction([
       { table: "orders", mode: "delete", rows: [key] },
     ]);

@@ -112,8 +112,18 @@ pub(super) async fn changes(
         }
         yield Ok(event("ready",json!({"kind":"ready","table":name,"cursor":encode(&app.db,&name,&cursor)})));
         let mut merged=select_all(live);
-        while let Some(Ok(Notice::Change(entry)))=merged.next().await{
-            if let Some(msg)=change(&app.db,&table,&mut cursor,&entry){yield Ok(msg);}
+        while let Some(Ok(notice)) = merged.next().await {
+            match notice {
+                Notice::Reset => break,
+                Notice::Change(entry) => {
+                    if let Some(msg) = change(&app.db, &table, &mut cursor, &entry) { yield Ok(msg); }
+                }
+                Notice::Pipeline(entries) => {
+                    for entry in entries.iter() {
+                        if let Some(msg) = change(&app.db, &table, &mut cursor, entry) { yield Ok(msg); }
+                    }
+                }
+            }
         }
         // A lagged consumer or installed snapshot must never silently skip rows.
         app.stats.reset_stream();

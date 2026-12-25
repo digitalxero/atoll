@@ -126,6 +126,15 @@ class Client:
             "request_id": str(uuid4() if request_id is None else request_id), "expect": expect,
         })
 
+    def pipeline(self, writes: Sequence[Row]) -> list[dict[str, Any]]:
+        """Independent results in submission order. Supply a request_id per write."""
+        ids = [str(UUID(str(w["request_id"]))) for w in writes]
+        payload = [dict(w, request_id=rid) for w, rid in zip(writes, ids)]
+        results = self._json("pipeline", {"writes": payload})["results"]
+        if [r["id"] for r in results] != ids:
+            raise ConnectionError("mismatched pipeline response")
+        return results
+
     def transaction(
         self, batches: Sequence[Row], *, request_id: UUID | str | None = None,
         expect: int | None = None
@@ -149,6 +158,9 @@ class Client:
             if response.headers.get_content_type() != "text/event-stream":
                 raise ConnectionError("expected a change stream")
             yield _events(response)
+
+    def backup(self, groups: Sequence[int] = ()) -> dict[str, Any]:
+        return self._json("admin/backup", {"groups": groups})
 
     def checkpoint(self) -> dict[str, Any]:
         return self._json("admin/checkpoint", {})

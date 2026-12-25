@@ -98,6 +98,11 @@ export type Change<T = Row> = { table: string } & (
   | { kind: "ready"; cursor: string }
   | { kind: "reset" }
 );
+export interface PipelineWrite<T = Row> extends Batch<T> {
+  request_id: string;
+  expect?: number;
+}
+export type Outcome = Receipt | { id: string; code: string; message: string };
 export interface WriteOptions {
   requestId?: string;
   expect?: number;
@@ -156,6 +161,24 @@ export class Client {
       options.signal,
     );
   }
+  /** Each operation has an independent outcome. Save all IDs for retries. */
+  async pipeline(
+    writes: readonly PipelineWrite<object>[],
+    signal?: AbortSignal,
+  ): Promise<Outcome[]> {
+    const { results } = await this.#transport.request(
+      "pipeline",
+      { writes },
+      signal,
+    );
+    if (
+      results.length !== writes.length ||
+      writes.some((w, i) => w.request_id.toLowerCase() !== results[i].id)
+    ) {
+      throw new Error("mismatched pipeline response");
+    }
+    return results;
+  }
   transaction(
     batches: readonly Batch<object>[],
     options: WriteOptions = {},
@@ -175,6 +198,21 @@ export class Client {
     options: StreamOptions = {},
   ): AsyncGenerator<Change<T>, void> {
     return this.#transport.events(table, options);
+  }
+  backup(
+    groups: readonly number[] = [],
+    signal?: AbortSignal,
+  ): Promise<{
+    backup: string;
+    groups: {
+      group: number;
+      sha256: string;
+      revision: number;
+      rows: number;
+      bytes: number;
+    }[];
+  }> {
+    return this.#transport.request("admin/backup", { groups }, signal);
   }
   checkpoint(
     signal?: AbortSignal,

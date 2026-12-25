@@ -12,6 +12,7 @@ use std::{
 };
 use uuid::Uuid;
 
+pub const MAX_PIPELINE: usize = 2048;
 pub const MAX_RECEIPTS: usize = 65_536;
 // Leave headroom for the schema, receipts and replay window. Exceeding
 // checkpoint capacity must reject a write before modifying replicated data.
@@ -349,6 +350,11 @@ impl Machine {
         if self.data_bytes != self.tables.values().map(table_cost).sum::<usize>()
             || self.data_bytes > MAX_DATA_BYTES
             || self.history_bytes > HISTORY_BYTES
+            || self
+                .history
+                .iter()
+                .any(|event| event.receipt.group != group || event.receipt.index > self.revision)
+            || self.lost_before > self.revision
             || self.order.len() != self.receipts.len()
             || self.order.len() > MAX_RECEIPTS
             || self.history.len() > MAX_HISTORY

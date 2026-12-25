@@ -212,7 +212,8 @@ impl Store {
         );
         let (image, rest): (Machine, &[u8]) = postcard::take_from_bytes(&bytes[48..])?;
         ensure!(
-            rest.is_empty() && image.revision <= meta.index,
+            rest.is_empty()
+                && image.revision <= meta.index.saturating_mul(super::state::MAX_PIPELINE as u64),
             "invalid checkpoint boundary"
         );
         image.validate_image(layout, group)?;
@@ -328,7 +329,8 @@ impl Store {
             return Ok(self.index());
         }
         ensure!(
-            index <= self.commit() && image.revision <= index,
+            index <= self.commit()
+                && image.revision <= index.saturating_mul(super::state::MAX_PIPELINE as u64),
             "attempt to checkpoint uncommitted state"
         );
         let term = self.term(index)?;

@@ -260,7 +260,43 @@ impl Database {
         let group = self.validate(&tx).await?;
         let bytes = tx.encode()?;
         drop(tx);
-        self.group(group)?.write(bytes).await
+        self.group(group)?
+            .write(vec![bytes])
+            .await?
+            .pop()
+            .ok_or_else(Fault::internal)?
+    }
+
+    /// Commit independent operations in order with one quorum round. All
+    /// targets are checked before proposing any part of the pipeline. The
+    /// log frame is shared but each operation has its own outcome and cursor.
+    pub async fn pipeline(&self, writes: Vec<Transaction>) -> Result<Vec<Result<Receipt>>> {
+        if writes.is_empty() || writes.len() > state::MAX_PIPELINE {
+            return Err(Fault::invalid("a pipeline requires 1 to 2048 writes"));
+        }
+        let mut group = None;
+        let mut size = 0;
+        let mut frames = Vec::with_capacity(writes.len());
+        for tx in writes {
+            if !matches!(tx.action, Action::Apply(_)) {
+                return Err(Fault::unsupported("schema changes outside pipelines only"));
+            }
+            let id = self.validate(&tx).await?;
+            if group.replace(id).is_some_and(|old| old != id) {
+                return Err(Fault::unsupported(
+                    "a pipeline must share one placement and shard",
+                ));
+            }
+            let bytes = tx.encode()?;
+            size += bytes.len();
+            if size > crate::schema::MAX_COMMAND {
+                return Err(Fault::too_large());
+            }
+            frames.push(bytes);
+        }
+        self.group(group.ok_or_else(Fault::internal)?)?
+            .write(frames)
+            .await
     }
     /// Use exact placement predicates to avoid requiring quorum on unrelated groups.
     pub fn route_filter(&self, t: &Table, filter: &Filter) -> Result<Vec<GroupId>> {
