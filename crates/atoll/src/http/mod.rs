@@ -115,7 +115,10 @@ fn router(app: App) -> Router {
         .route("/v1/write", post(write))
         .route("/v1/pipeline", post(pipeline))
         .route("/v1/transaction", post(transaction))
-        .route("/v1/changes/{table}", get(feed::changes))
+        .route(
+            "/v1/changes/{table}",
+            get(feed::changes).post(feed::filtered_changes),
+        )
         .route("/v1/admin/backup", post(backup))
         .route("/v1/admin/checksums", post(checksums))
         .route("/v1/admin/checkpoint", post(checkpoint))
@@ -377,11 +380,7 @@ async fn scan(State(app): State<App>, Json(req): Json<Scan>) -> Result<Response>
         return Err(Fault::invalid("scan limit must be 1..65536"));
     }
     let table = app.db.schema(&req.table).await?;
-    let mut filter = Vec::new();
-    for (name, value) in req.filter {
-        let i = table.index(&name)?;
-        filter.push((i, table.columns[i].kind.from_json(&value)?));
-    }
+    let filter = filter_fields(&table, req.filter)?;
     let mut cursor = app.db.feed_positions(&table.name);
     let parts = app.db.select(table.clone(), filter, req.limit + 1).await?;
     let mut revisions = Cursor::new();
@@ -415,6 +414,18 @@ async fn scan(State(app): State<App>, Json(req): Json<Scan>) -> Result<Response>
         return Err(Fault::too_large());
     }
     Ok(([(header::CONTENT_TYPE, "application/json")], result).into_response())
+}
+fn filter_fields(
+    table: &crate::schema::Table,
+    input: Map<String, Value>,
+) -> Result<crate::engine::Filter> {
+    let mut filter = Vec::with_capacity(input.len());
+    for (name, value) in input {
+        let i = table.index(&name)?;
+        filter.push((i, table.columns[i].kind.from_json(&value)?));
+    }
+    filter.sort_unstable_by_key(|(i, _)| *i);
+    Ok(filter)
 }
 
 pub async fn start(

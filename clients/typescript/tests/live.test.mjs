@@ -40,7 +40,7 @@ test(
       RangeError,
     );
     const signal = AbortSignal.timeout(15000);
-    const live = db.changes("orders", { snapshot: true, signal });
+    const live = db.changes("orders", { snapshot: true, signal, filter: key });
     let cursor, changed;
     try {
       while (!cursor) {
@@ -59,7 +59,7 @@ test(
     } finally {
       await live.return();
     }
-    const replay = db.changes("orders", { cursor, signal });
+    const replay = db.changes("orders", { cursor, signal, filter: key });
     try {
       assert.deepEqual((await replay.next()).value, changed);
       assert.equal((await replay.next()).value.kind, "ready");

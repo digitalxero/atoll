@@ -87,16 +87,16 @@ export class Transport {
     return response.json();
   }
 
-  /** @param {string} table @param {{cursor?: string, snapshot?: boolean, signal?: AbortSignal}} [options] */
-  async *events(table, { cursor, snapshot = false, signal } = {}) {
+  /** @param {string} table @param {{cursor?: string, snapshot?: boolean, signal?: AbortSignal, filter?: Record<string,unknown>}} [options] */
+  async *events(table, { cursor, snapshot = false, signal, filter } = {}) {
     if (!TABLE.test(table)) throw new TypeError("invalid table");
     if (cursor !== undefined && snapshot)
       throw new TypeError("snapshot and cursor are mutually exclusive");
     const query = new URLSearchParams({ snapshot: String(snapshot) });
     if (cursor !== undefined) query.set("cursor", cursor);
     const response = await this.#open(
-      "changes/" + table + "?" + query,
-      undefined,
+      "changes/" + table + (filter === undefined ? "?" + query : ""),
+      filter === undefined ? undefined : { filter, snapshot, cursor },
       signal,
     );
     if (

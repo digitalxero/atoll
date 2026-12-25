@@ -13,6 +13,10 @@ for n in 1 2 3; do
   atoll --home "./cluster/node-$n" serve >"peer-$n.log" 2>&1 &
   echo "$!" > "peer-$n.pid"
 done
+for attempt in {1..30}; do
+  if atoll --home ./cluster/node-1 status 2>/dev/null | grep -q '"ready": true'; then break; fi
+  sleep 1
+done
 atoll --home ./cluster/node-1 status
 ```
 
@@ -32,7 +36,7 @@ In a second terminal, from the same working directory, run
 atoll --home ./cluster/node-3 watch orders --snapshot
 ```
 
-Wait for a `ready` event. Leave this terminal open.
+Wait for a `ready` event. Leave this terminal open. For a stream dedicated to just the restricted customer, use `atoll --home ./cluster/node-3 watch orders --filter '{"customer_id":"x"}' --snapshot` instead.
 
 ## Write in Frankfurt
 

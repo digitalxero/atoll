@@ -181,7 +181,12 @@ class Client:
 
     @contextmanager
     def changes(
-        self, table: str, *, cursor: str | None = None, snapshot: bool = False
+        self,
+        table: str,
+        *,
+        cursor: str | None = None,
+        snapshot: bool = False,
+        filter: Row | None = None,
     ) -> Iterator[Iterator[dict[str, Any]]]:
         """Use as a context manager. A reset requires a fresh snapshot."""
         if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", table):
@@ -193,7 +198,13 @@ class Client:
             if cursor is not None
             else {"snapshot": str(snapshot).lower()}
         )
-        with self._request("changes/" + table + "?" + urlencode(query)) as response:
+        path = "changes/" + table
+        body = None
+        if filter is not None:
+            body = {"filter": filter, "snapshot": snapshot, "cursor": cursor}
+        else:
+            path += "?" + urlencode(query)
+        with self._request(path, body) as response:
             if response.headers.get_content_type() != "text/event-stream":
                 raise ConnectionError("expected a change stream")
             yield _events(response)

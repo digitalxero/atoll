@@ -311,18 +311,48 @@ impl Client {
         cursor: Option<&str>,
         snapshot: bool,
     ) -> Result<Changes> {
+        self.changes_where(table, json!({}), cursor, snapshot).await
+    }
+    /// Match any subset of the immutable key fields. Resume with the same filter.
+    pub async fn changes_where(
+        &self,
+        table: &str,
+        filter: Value,
+        cursor: Option<&str>,
+        snapshot: bool,
+    ) -> Result<Changes> {
         ensure!(identifier(table), "invalid table name");
         ensure!(
             !snapshot || cursor.is_none(),
             "a resumed stream cannot include a snapshot"
         );
-        let mut request = self
-            .request(reqwest::Method::GET, &format!("/v1/changes/{table}"))
-            .query(&[("snapshot", snapshot)]);
-        if let Some(cursor) = cursor {
-            request = request.query(&[("cursor", cursor)]);
-        }
-        let mut chunks = checked(request.send().await?).await?.bytes_stream();
+        let path = format!("/v1/changes/{table}");
+        let request = if filter
+            .as_object()
+            .context("expected an object filter")?
+            .is_empty()
+        {
+            let mut request = self
+                .request(reqwest::Method::GET, &path)
+                .query(&[("snapshot", snapshot)]);
+            if let Some(cursor) = cursor {
+                request = request.query(&[("cursor", cursor)]);
+            }
+            request
+        } else {
+            self.request(reqwest::Method::POST, &path)
+                .json(&json!({"filter":filter,"snapshot":snapshot,"cursor":cursor}))
+        };
+        let response = checked(request.send().await?).await?;
+        ensure!(
+            response
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|s| s.starts_with("text/event-stream")),
+            "expected a change stream"
+        );
+        let mut chunks = response.bytes_stream();
         Ok(Box::pin(async_stream::try_stream! {
             let mut line=Vec::new();
             while let Some(next)=chunks.next().await{

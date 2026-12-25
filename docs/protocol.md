@@ -81,6 +81,16 @@ The stream includes only groups visible at this peer. Each SSE `data` field is a
 | `change` | Apply the ordered batches in `changes`, then persist the cursor. Use the full key for deletes. |
 | `reset` | Stop consuming and build a new snapshot. |
 
+For a subscription to one customer, supply an equality filter in the body of a POST. This keeps key values out of the URL.
+
+```sh
+api /v1/changes/orders --no-buffer --json '{"filter":{"customer_id":"x"},"snapshot":true}'
+```
+
+Filters can combine any non-null primary key fields. Each event contains only matching rows, even for a mixed batch. The same condition applies to the snapshot, live updates, deletes and replay. A filter that fully routes to an excluded group returns `42501`. Non-key predicates are rejected because updates can change those fields. The filter narrows delivery within an existing grant. It does not confer or restrict database privileges.
+
+Keep the same filter when resuming a filtered stream. Send `{"filter":{"customer_id":"x"},"cursor":"…"}`. A different filter requires a new snapshot. The scan cursor is for the table-wide feed, even when the scan was filtered.
+
 To resume, send the cursor as `Last-Event-ID` or as `?cursor=...`. The header has priority. With no snapshot and no cursor, a new subscription starts at the current revision. Reconnect after interruptions using bounded backoff. A cursor encodes the cluster, table and local group set. It carries no authority. Streams provide group order and bounded replay. There is no global order across different groups.
 
 `POST /v1/scan` accepts an equality filter and a limit of 1–65,536. It returns `rows`, `revisions`, `truncated` and a change cursor. This cursor is a point in time for the groups scanned. It cannot page through results. A filtered scan may cover just one group. To initialize a complete live table, prefer `snapshot=true`. Use SQL with deterministic key ordering and a continuation predicate for paged queries.

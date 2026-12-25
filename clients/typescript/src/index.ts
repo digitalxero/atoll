@@ -115,6 +115,7 @@ export interface WriteOptions {
 export interface StreamOptions {
   cursor?: string;
   snapshot?: boolean;
+  filter?: Row;
   signal?: AbortSignal;
 }
 

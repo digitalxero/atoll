@@ -37,14 +37,14 @@ class ClientTests(unittest.TestCase):
         key = {"customer_id": "sdk-py", "id": "9007199254740993"}
         rid = uuid.uuid4()
         row = {**key, "status": "🍎"}
-        with db.changes("orders", snapshot=True) as events:
+        with db.changes("orders", snapshot=True, filter=key) as events:
             ready = next(e for e in events if e["kind"] == "ready")
             saved = db.write("orders", "upsert", [row], request_id=rid)
             self.assertEqual(saved, db.write("orders", "upsert", [row], request_id=rid))
             changed = next(events)
             self.assertEqual(changed["request_id"], str(rid))
             self.assertEqual(changed["changes"][0]["rows"][0]["status"], "🍎")
-        with db.changes("orders", cursor=ready["cursor"]) as replay:
+        with db.changes("orders", cursor=ready["cursor"], filter=key) as replay:
             self.assertEqual(next(replay), changed)
             self.assertEqual(next(replay)["kind"], "ready")
         self.assertEqual(db.scan("orders", key)["rows"][0]["id"], key["id"])

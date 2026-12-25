@@ -13,7 +13,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &std::fs::read(env::var("ATOLL_CA")?)?,
     )?;
     assert_eq!(db.status().await?["ready"], true);
-    let mut live = db.changes("orders", None, true).await?;
+    let key = json!({"customer_id":"sdk-rust"});
+    let mut live = db.changes_where("orders", key.clone(), None, true).await?;
     let cursor = loop {
         let event = live.next().await.expect("initial sync")?;
         if event.kind == Kind::Ready {
@@ -28,7 +29,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(event.request_id, Some(receipt.id));
     assert_eq!(event.changes[0].rows[0]["status"], row["status"]);
     drop(live);
-    let mut replay = db.changes("orders", Some(&cursor), false).await?;
+    let mut replay = db
+        .changes_where("orders", key, Some(&cursor), false)
+        .await?;
     assert_eq!(
         replay.next().await.expect("resumed write")?.request_id,
         Some(receipt.id)

@@ -16,6 +16,54 @@ def write(n, *, customer="demo", expect=None):
     }
 
 
+def subscriptions():
+    with Cluster() as db:
+        a, b, c = (client(db, i) for i in db.ids)
+        key = {"customer_id": "x"}
+        db.request(1, "/v1/changes/orders", {"filter": key}, expected=403)
+        for bad in [{"status": "mutable"}, {"customer_id": None}]:
+            db.request(2, "/v1/changes/orders", {"filter": bad}, expected=400)
+        b.write("orders", "insert", [{**key, "id": "17"}])
+        a.write("orders", "insert", [{"customer_id": "outside", "id": "17"}])
+        with b.changes("orders", filter=key, snapshot=True) as feed:
+            initial = next(feed)
+            assert initial["kind"] == "snapshot" and len(initial["rows"]) == 1
+            assert initial["rows"][0]["customer_id"] == "x"
+            cursor = next(feed)["cursor"]
+            a.write("orders", "insert", [{"customer_id": "outside", "id": "19"}])
+            c.sql("update orders set status='packing' where customer_id='x' and id=17")
+            c.write("orders", "delete", [{**key, "id": "17"}])
+            updates = [next(feed), next(feed)]
+            assert updates[0]["changes"][0]["rows"][0]["status"] == "packing"
+            assert updates[1]["changes"][0]["mode"] == "delete"
+        with c.changes("orders", filter=key, cursor=cursor) as feed:
+            assert [next(feed), next(feed)] == updates
+            assert next(feed)["kind"] == "ready"
+        for altered in [{}, {"customer_id": "outside"}, {**key, "id": "17"}]:
+            db.request(
+                2,
+                "/v1/changes/orders",
+                {"filter": altered, "cursor": cursor},
+                expected=400,
+            )
+        db.request(2, "/v1/changes/orders?cursor=" + cursor, expected=400)
+        with b.changes("orders", filter={"id": 23}) as feed:
+            before = next(feed)["cursor"]
+            a.write(
+                "orders",
+                "insert",
+                [{"customer_id": "a", "id": 23}, {"customer_id": "b", "id": 24}],
+            )
+            event = next(feed)
+            rows = event["changes"][0]["rows"]
+            assert len(rows) == 1 and rows[0]["id"] == "23"
+        with c.changes("orders", filter={"id": "23"}, cursor=before) as feed:
+            assert next(feed) == event and next(feed)["kind"] == "ready"
+        print(
+            "Key-filtered subscriptions verified placement, mixed batches, SQL, deletes, same-scope replay and cursor isolation"
+        )
+
+
 def run():
     with Cluster() as db:
         first = client(db, 1)
@@ -102,4 +150,5 @@ def run():
 
 
 if __name__ == "__main__":
+    subscriptions()
     run()

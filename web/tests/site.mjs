@@ -172,6 +172,8 @@ try {
   await button('Run SQL')
   await see('demo-order')
   await route('Changes')
+  await page.getByLabel('Subscription key').selectOption('customer_id')
+  await page.getByLabel('Subscription value').fill('coral')
   await button('Start stream')
   await see('Live')
   await button('Pause')

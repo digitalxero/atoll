@@ -142,6 +142,19 @@ with db.changes("orders", snapshot=True) as feed:
 
 The [Python client](../clients/python/README.md) also supports parameterized SQL.
 
+## Watch one customer
+
+Use a key filter at an eligible peer. These calls from the four clients subscribe to the same restricted subset. Keep the filter identical when reconnecting.
+
+| Client | Initial subscription |
+| --- | --- |
+| TypeScript | `db.changes("orders", {snapshot: true, filter: {customer_id: "x"}})` |
+| Go | `db.ChangesWhere(ctx, "orders", map[string]any{"customer_id":"x"}, "", true)` |
+| Rust | `db.changes_where("orders", serde_json::json!({"customer_id":"x"}), None, true).await?` |
+| Python | `db.changes("orders", snapshot=True, filter={"customer_id":"x"})` |
+
+In Reef, open **Changes**, choose `customer_id` from **Watch**, enter `x` and start the stream. Pause before changing the key. A new filter clears the old cursor and starts a new snapshot.
+
 ## Keep local state consistent
 
 1. Stage the snapshot chunks. Publish the staged copy when `ready` arrives. A disconnect before that point requires a new snapshot.

@@ -167,6 +167,9 @@ enum Command {
     /// Subscribe to live changes, optionally from a previous cursor.
     Watch {
         table: String,
+        /// Match immutable primary key columns.
+        #[arg(long, default_value = "{}")]
+        filter: String,
         #[arg(long)]
         cursor: Option<String>,
         #[arg(long, conflicts_with = "cursor")]
@@ -373,11 +376,17 @@ async fn main() -> Result<()> {
         )?,
         Command::Watch {
             table,
+            filter,
             cursor,
             snapshot,
         } => {
             let mut changes = client(&home, false)?
-                .changes(&table, cursor.as_deref(), snapshot)
+                .changes_where(
+                    &table,
+                    serde_json::from_str(&filter)?,
+                    cursor.as_deref(),
+                    snapshot,
+                )
                 .await?;
             while let Some(event) = changes.next().await {
                 println!("{}", serde_json::to_string(&event?)?);

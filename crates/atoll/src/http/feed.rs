@@ -1,5 +1,8 @@
 use super::*;
-use crate::{engine::Notice, schema::Table};
+use crate::{
+    engine::{Filter, Notice},
+    schema::Table,
+};
 use axum::{
     extract::{Path, Query},
     http::HeaderMap,
@@ -40,6 +43,8 @@ fn event(kind: &str, payload: Value) -> Event {
 fn change(
     db: &Database,
     table: &Table,
+    scope: &str,
+    filter: &Filter,
     cursor: &mut Cursor,
     e: &crate::engine::Event,
 ) -> Option<Event> {
@@ -53,9 +58,14 @@ fn change(
         .changes
         .iter()
         .filter(|b| b.table == table.name)
-        .map(|b| {
-            let rows = b.rows.iter().map(|row| table.json(row)).collect::<Vec<_>>();
-            json!({"table":b.table,"mode":b.mode,"rows":rows})
+        .filter_map(|b| {
+            let rows = b
+                .rows
+                .iter()
+                .filter(|row| filter.iter().all(|(i, value)| row.get(*i) == Some(value)))
+                .map(|row| table.json(row))
+                .collect::<Vec<_>>();
+            (!rows.is_empty()).then(|| json!({"table":b.table,"mode":b.mode,"rows":rows}))
         })
         .collect::<Vec<_>>();
     if changes.is_empty() {
@@ -63,7 +73,7 @@ fn change(
     }
     Some(event(
         "change",
-        json!({"kind":"change","cursor":encode(db,&table.name,cursor),"table":table.name,
+        json!({"kind":"change","cursor":encode(db,scope,cursor),"table":table.name,
         "request_id":e.receipt.id,"group":group,"index":e.receipt.index,"changes":changes}),
     ))
 }
@@ -75,24 +85,72 @@ pub(super) struct Options {
     snapshot: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Subscription {
+    filter: Map<String, Value>,
+    #[serde(default)]
+    snapshot: bool,
+    cursor: Option<String>,
+}
+
+pub(super) async fn filtered_changes(
+    State(app): State<App>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<Subscription>,
+) -> Result<Response> {
+    stream(
+        app,
+        name,
+        Options {
+            cursor: req.cursor,
+            snapshot: req.snapshot,
+        },
+        headers,
+        req.filter,
+    )
+    .await
+}
+
 pub(super) async fn changes(
     State(app): State<App>,
     Path(name): Path<String>,
     Query(opts): Query<Options>,
     headers: HeaderMap,
-) -> Result<impl IntoResponse> {
+) -> Result<Response> {
+    stream(app, name, opts, headers, Map::new()).await
+}
+
+async fn stream(
+    app: App,
+    name: String,
+    opts: Options,
+    headers: HeaderMap,
+    values: Map<String, Value>,
+) -> Result<Response> {
     let table = app.db.schema(&name).await?;
+    let filter = super::filter_fields(&table, values)?;
+    // A resumed subset must never silently become a different query. Keep
+    // raw key values out of cursors, request URLs and access logs.
+    let scope = if filter.is_empty() {
+        name.clone()
+    } else {
+        let data = postcard::to_stdvec(&filter).map_err(|_| Fault::internal())?;
+        format!("{name}/{}", crate::config::hash(&data))
+    };
     let previous = headers.get("last-event-id").and_then(|v| v.to_str().ok());
     let since = previous
         .or(opts.cursor.as_deref())
-        .map(|value| decode(&app.db, &name, value))
+        .map(|value| decode(&app.db, &scope, value))
         .transpose()?;
     let parts = app
         .db
-        .subscribe(
+        .subscribe_where(
             table.clone(),
             since.clone(),
             opts.snapshot && previous.is_none(),
+            filter.clone(),
         )
         .await?;
     let mut cursor = since.unwrap_or_else(|| parts.iter().map(|p| (p.group, p.revision)).collect());
@@ -105,22 +163,22 @@ pub(super) async fn changes(
                 yield Ok::<_,Infallible>(event("snapshot",json!({"kind":"snapshot","table":name,"group":group,"rows":rows})));
             }
             for entry in part.history{
-                if let Some(msg)=change(&app.db,&table,&mut cursor,&entry){yield Ok(msg);}
+                if let Some(msg)=change(&app.db,&table,&scope,&filter,&mut cursor,&entry){yield Ok(msg);}
             }
             cursor.insert(group,part.revision);
             live.push(BroadcastStream::new(part.incoming));
         }
-        yield Ok(event("ready",json!({"kind":"ready","table":name,"cursor":encode(&app.db,&name,&cursor)})));
+        yield Ok(event("ready",json!({"kind":"ready","table":name,"cursor":encode(&app.db,&scope,&cursor)})));
         let mut merged=select_all(live);
         while let Some(Ok(notice)) = merged.next().await {
             match notice {
                 Notice::Reset => break,
                 Notice::Change(entry) => {
-                    if let Some(msg) = change(&app.db, &table, &mut cursor, &entry) { yield Ok(msg); }
+                    if let Some(msg) = change(&app.db, &table, &scope, &filter, &mut cursor, &entry) { yield Ok(msg); }
                 }
                 Notice::Pipeline(entries) => {
                     for entry in entries.iter() {
-                        if let Some(msg) = change(&app.db, &table, &mut cursor, entry) { yield Ok(msg); }
+                        if let Some(msg) = change(&app.db, &table, &scope, &filter, &mut cursor, entry) { yield Ok(msg); }
                     }
                 }
             }
@@ -129,5 +187,7 @@ pub(super) async fn changes(
         app.stats.reset_stream();
         yield Ok(event("reset",json!({"kind":"reset","table":name})));
     };
-    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(12))))
+    Ok(Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(12)))
+        .into_response())
 }

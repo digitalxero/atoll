@@ -519,6 +519,8 @@ export function Sql() {
 }
 function Feed({ table }: { table: Table }) {
   const { client } = usePeer()
+  const [field, choose] = useState('')
+  const [value, edit] = useState('')
   const [events, push] = useState<Change[]>([])
   const [state, show] = useState('Paused')
   const [error, fail] = useState('')
@@ -526,6 +528,13 @@ function Feed({ table }: { table: Table }) {
   const [count, increment] = useState(0)
   const signal = useRef<AbortController>()
   const running = state === 'Live' || state === 'Connecting'
+  const reset = () => {
+    save(undefined)
+    push([])
+    increment(0)
+    show('Paused')
+    fail('')
+  }
   const stop = () => {
     signal.current?.abort()
     show('Paused')
@@ -546,6 +555,7 @@ function Feed({ table }: { table: Table }) {
     try {
       for await (const event of client.changes(table.name, {
         cursor: saved,
+        filter: field ? { [field]: value } : undefined,
         snapshot: !saved,
         signal: controller.signal,
       })) {
@@ -574,6 +584,44 @@ function Feed({ table }: { table: Table }) {
   return (
     <>
       <article class="panel feed-toolbar">
+        <div class="filter">
+          <label>
+            Watch
+            <select
+              aria-label="Subscription key"
+              disabled={running}
+              value={field}
+              onChange={(e) => {
+                choose(e.currentTarget.value)
+                edit('')
+                reset()
+              }}
+            >
+              <option value="">All visible rows</option>
+              {table.primary_key.map((key) => (
+                <option key={key} value={key}>
+                  {key}
+                </option>
+              ))}
+            </select>
+          </label>
+          {field && (
+            <label class="grow">
+              Equals
+              <input
+                aria-label="Subscription value"
+                disabled={running}
+                autoComplete="off"
+                spellcheck={false}
+                value={value}
+                onInput={(e) => {
+                  edit(e.currentTarget.value)
+                  reset()
+                }}
+              />
+            </label>
+          )}
+        </div>
         <div class="bar">
           <strong class={'state ' + (state === 'Live' ? 'yes' : '')}>
             <Radio />
@@ -585,7 +633,11 @@ function Feed({ table }: { table: Table }) {
                 New snapshot
               </button>
             )}
-            <button class="primary" onClick={() => (running ? stop() : start(false))}>
+            <button
+              class="primary"
+              disabled={field !== '' && !value}
+              onClick={() => (running ? stop() : start(false))}
+            >
               {running ? <Pause /> : <Play />}
               {running ? 'Pause' : cursor ? 'Resume' : 'Start stream'}
             </button>

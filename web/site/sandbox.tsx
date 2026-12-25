@@ -259,20 +259,27 @@ function simulation(node: Peer, role: Status['role']): PeerClient {
     },
     async *changes<T>(table: string, options: StreamOptions = {}): AsyncGenerator<Change<T>, void> {
       const store = state
-      const { signal } = options
+      const { signal, filter = {} } = options
+      if (Object.keys(filter).some((key) => !schema.primary_key.includes(key) || filter[key] == null)) {
+        throw new Error('Choose a primary key and a value.')
+      }
+      if (filter.customer_id === 'x' && !includes(2, node.id)) {
+        throw new Error('This peer cannot serve this customer.')
+      }
       let index = Number(options.cursor ?? store.events.length)
       store.subscriptions++
       try {
         if (options.snapshot)
           for (const id of groups) {
-            const rows = visible().filter((r) => group(r) === id)
+            const rows = visible().filter((r) => group(r) === id && match(r, filter))
             if (rows.length) yield { table, kind: 'snapshot', group: id, rows: rows as T[] }
           }
         let first = true
         while (!signal?.aborted) {
           while (index < store.events.length) {
             const event = store.events[index++]
-            if (groups.includes(event.group)) yield event as Change<T>
+            if (groups.includes(event.group) && match(event.changes[0].rows[0], filter))
+              yield event as Change<T>
           }
           if (first) {
             first = false

@@ -55,7 +55,8 @@ func TestLivePeer(t *testing.T) {
 		require.Len(t, groups, 1)
 		assert.Regexp(t, "^[a-f0-9]{64}$", groups[0].(map[string]any)["sha256"])
 	}
-	stream, err := db.Changes(ctx, "orders", "", true)
+	filter := map[string]any{"customer_id": "sdk-go"}
+	stream, err := db.ChangesWhere(ctx, "orders", filter, "", true)
 	require.NoError(t, err)
 	defer stream.Close()
 	var cursor string
@@ -81,7 +82,7 @@ func TestLivePeer(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, saved.ID(), event["request_id"])
 	require.NoError(t, stream.Close())
-	replay, err := db.Changes(ctx, "orders", cursor, false)
+	replay, err := db.ChangesWhere(ctx, "orders", filter, cursor, false)
 	require.NoError(t, err)
 	defer replay.Close()
 	repeated, err := replay.Next()

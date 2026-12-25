@@ -47,6 +47,7 @@ type Client interface {
 	Backup(ctx context.Context, groups ...uint64) (map[string]any, error)
 	Checksums(ctx context.Context, table string, groups ...uint64) (map[string]any, error)
 	Changes(ctx context.Context, table, cursor string, snapshot bool) (Stream, error)
+	ChangesWhere(ctx context.Context, table string, filter map[string]any, cursor string, snapshot bool) (Stream, error)
 	Checkpoint(context.Context) (map[string]any, error)
 	Transfer(ctx context.Context, group, target uint64) (map[string]any, error)
 	CloseIdleConnections()
@@ -269,20 +270,34 @@ type feed struct {
 }
 
 func (c *client) Changes(ctx context.Context, table, cursor string, snapshot bool) (Stream, error) {
+	return c.ChangesWhere(ctx, table, nil, cursor, snapshot)
+}
+func (c *client) ChangesWhere(ctx context.Context, table string, filter map[string]any, cursor string, snapshot bool) (Stream, error) {
 	if !identifier.MatchString(table) {
 		return nil, errors.New("invalid table")
 	}
 	if cursor != "" && snapshot {
 		return nil, errors.New("snapshot and cursor are mutually exclusive")
 	}
-	values := url.Values{}
-	if cursor != "" {
-		values.Set("cursor", cursor)
+	path := "changes/" + table
+	var body any
+	if len(filter) > 0 {
+		payload := map[string]any{"filter": filter, "snapshot": snapshot}
+		if cursor != "" {
+			payload["cursor"] = cursor
+		}
+		body = payload
+	} else {
+		values := url.Values{}
+		if cursor != "" {
+			values.Set("cursor", cursor)
+		}
+		if snapshot {
+			values.Set("snapshot", "true")
+		}
+		path += "?" + values.Encode()
 	}
-	if snapshot {
-		values.Set("snapshot", "true")
-	}
-	resp, err := c.request(ctx, "changes/"+table+"?"+values.Encode(), nil)
+	resp, err := c.request(ctx, path, body)
 	if err != nil {
 		return nil, err
 	}

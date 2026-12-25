@@ -400,7 +400,33 @@ impl Database {
         since: Option<Cursor>,
         initial: bool,
     ) -> Result<Vec<FeedPart>> {
-        let ids = self.hosted(&t.name);
+        self.subscribe_where(t, since, initial, vec![]).await
+    }
+
+    /// Match immutable key columns so each update or tombstone can be routed
+    /// from its new data alone. A mutable predicate would require both images.
+    pub async fn subscribe_where(
+        &self,
+        t: Arc<Table>,
+        since: Option<Cursor>,
+        initial: bool,
+        filter: Filter,
+    ) -> Result<Vec<FeedPart>> {
+        for (index, value) in &filter {
+            if value.is_none()
+                || t.columns
+                    .get(*index)
+                    .is_none_or(|column| !t.primary_key.contains(&column.name))
+            {
+                return Err(Fault::invalid(
+                    "subscription filters require non-null primary key fields",
+                ));
+            }
+        }
+        let ids = self.route_filter(&t, &filter)?;
+        if ids.is_empty() {
+            return Err(Fault::forbidden());
+        }
         if let Some(cursor) = &since
             && (initial || cursor.len() != ids.len() || ids.iter().any(|k| !cursor.contains_key(k)))
         {
@@ -410,6 +436,7 @@ impl Database {
         }
         try_join_all(ids.into_iter().map(|id| {
             let (t, layout) = (t.clone(), self.layout.clone());
+            let filter = filter.clone();
             let since = since.as_ref().map(|c| c[&id]);
             let h = &self.groups[&id];
             let events = h.events.clone();
@@ -437,7 +464,7 @@ impl Database {
                     vec![]
                 };
                 let initial = if initial {
-                    filtered(m, &t, &vec![], usize::MAX)?
+                    filtered(m, &t, &filter, usize::MAX)?
                 } else {
                     vec![]
                 };
