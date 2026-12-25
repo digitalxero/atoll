@@ -1,0 +1,47 @@
+"""Run against a disposable cluster with tests/sdks.py."""
+import os
+import unittest
+import uuid
+
+from atoll import AtollError, Client
+
+
+class ClientTests(unittest.TestCase):
+    def test_rejects_insecure_origins(self):
+        for endpoint in ("http://host", "https://u:p@host", "https://host/test", "file:///tmp"):
+            with self.assertRaises(ValueError):
+                Client(endpoint, "a" * 64, "unused")
+
+    @unittest.skipUnless(os.getenv("ATOLL_URL"), "requires a live peer")
+    def test_native(self):
+        url = os.environ["ATOLL_URL"]
+        ca = os.environ["ATOLL_CA"]
+        db = Client(url, os.environ["ATOLL_TOKEN"], ca, timeout=10)
+        self.assertTrue(db.status()["ready"])
+        self.assertTrue(db.tables()["tables"])
+        key = {"customer_id": "sdk-py", "id": "9007199254740993"}
+        rid = uuid.uuid4()
+        row = {**key, "status": "🍎"}
+        with db.changes("orders", snapshot=True) as events:
+            ready = next(e for e in events if e["kind"] == "ready")
+            saved = db.write("orders", "upsert", [row], request_id=rid)
+            self.assertEqual(saved, db.write("orders", "upsert", [row], request_id=rid))
+            changed = next(events)
+            self.assertEqual(changed["request_id"], str(rid))
+            self.assertEqual(changed["changes"][0]["rows"][0]["status"], "🍎")
+        with db.changes("orders", cursor=ready["cursor"]) as replay:
+            self.assertEqual(next(replay), changed)
+            self.assertEqual(next(replay)["kind"], "ready")
+        self.assertEqual(db.scan("orders", key)["rows"][0]["id"], key["id"])
+        self.assertEqual(db.sql(
+            "SELECT id FROM orders WHERE customer_id=$1", ["sdk-py"]
+        )["rows"], [[key["id"]]])
+        with self.assertRaises(AtollError) as error:
+            db.write("orders", "insert", [row])
+        self.assertEqual(error.exception.code, "23505")
+        db.transaction([{"table": "orders", "mode": "delete", "rows": [key]}])
+        self.assertFalse(db.scan("orders", key)["rows"])
+
+
+if __name__ == "__main__":
+    unittest.main()

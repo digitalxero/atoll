@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=77,<90"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "atoll-client"
+version = "0.1.0rc1"
+description = "Atoll native HTTPS client with resumable change streams"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+dependencies = []
+
+[project.urls]
+Source = "https://gitlab.com/digitalxero/atoll"
+
+[tool.setuptools]
+packages = ["atoll"]
+
+[tool.setuptools.package-data]
+atoll = ["py.typed"]

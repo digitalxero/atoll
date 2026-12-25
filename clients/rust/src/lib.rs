@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![doc = include_str!("../README.md")]
 //! Async native client for Atoll. Supply the CA and bearer token provisioned for
 //! one peer. The client never follows redirects or fails over to a different location.
 use anyhow::{Context, Result, ensure};
