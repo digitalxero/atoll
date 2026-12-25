@@ -40,6 +40,21 @@ func TestLivePeer(t *testing.T) {
 	tables, err := db.Tables(ctx)
 	require.NoError(t, err)
 	assert.NotEmpty(t, tables["tables"])
+	_, err = db.Checksums(ctx, "orders")
+	var denied atoll.ServerError
+	require.ErrorAs(t, err, &denied)
+	assert.Equal(t, "42501", denied.Code())
+	if token := os.Getenv("ATOLL_TEST_ADMIN"); token != "" {
+		admin, err := atoll.NewClient().WithEndpoint(endpoint).WithToken(token).WithCA(ca).Build()
+		require.NoError(t, err)
+		defer admin.CloseIdleConnections()
+		checks, err := admin.Checksums(ctx, "orders", 1)
+		require.NoError(t, err)
+		assert.Equal(t, "atoll-rows-v1", checks["algorithm"])
+		groups := checks["groups"].([]any)
+		require.Len(t, groups, 1)
+		assert.Regexp(t, "^[a-f0-9]{64}$", groups[0].(map[string]any)["sha256"])
+	}
 	stream, err := db.Changes(ctx, "orders", "", true)
 	require.NoError(t, err)
 	defer stream.Close()

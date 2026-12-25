@@ -115,6 +115,7 @@ function describe(node: Peer, role: Status['role']): Status {
     ready: true,
     version: 'demo',
     otlp: false,
+    tls_phase: 'steady',
     peers,
     groups,
     metrics: {
@@ -302,6 +303,26 @@ function simulation(node: Peer, role: Status['role']): PeerClient {
       admin()
       for (const id of groups) state.checkpoints[id] = state.revision[id]
       return { checkpoints: Object.fromEntries(groups.map((id) => [id, state.revision[id]])) }
+    },
+    async checksums(table, selected = []) {
+      admin()
+      if (table !== schema.name || selected.some((id) => !groups.includes(id))) {
+        throw new Error('Choose a local group and table.')
+      }
+      const rows = visible()
+      return {
+        algorithm: 'demo-sha256',
+        groups: await Promise.all(
+          (selected.length ? selected : groups).map(async (id) => {
+            const subset = rows.filter((r) => group(r) === id)
+            const revision = state.revision[id]
+            const data = new TextEncoder().encode(JSON.stringify(subset))
+            const hash = await crypto.subtle.digest('SHA-256', data)
+            const sha256 = Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('')
+            return { group: id, sha256, rows: subset.length, revision }
+          }),
+        ),
+      }
     },
     async backup() {
       admin()

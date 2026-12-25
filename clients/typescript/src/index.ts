@@ -38,6 +38,7 @@ export interface Group {
 export interface Status {
   role: "admin" | "writer" | "reader";
   otlp: boolean;
+  tls_phase: "steady" | "prepared" | "activated";
   cluster: string;
   version: string;
   node: Peer;
@@ -223,6 +224,20 @@ export class Client {
     }[];
   }> {
     return this.#transport.request("admin/backup", { groups }, signal);
+  }
+  checksums(
+    table: string,
+    groups: readonly number[] = [],
+    signal?: AbortSignal,
+  ): Promise<{
+    algorithm: string;
+    groups: { group: number; revision: number; rows: number; sha256: string }[];
+  }> {
+    return this.#transport.request(
+      "admin/checksums",
+      { table, groups },
+      signal,
+    );
   }
   checkpoint(
     signal?: AbortSignal,

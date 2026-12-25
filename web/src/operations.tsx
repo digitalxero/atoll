@@ -11,6 +11,7 @@ import {
   problem,
   rates,
   Spark,
+  Tables,
   usePeer,
   type Client,
 } from './common'
@@ -137,8 +138,142 @@ export function Telemetry() {
   )
 }
 
+type Digests = Awaited<ReturnType<Client['checksums']>>
+type Report = Digests & { cluster: string; peer: string; table: string }
+
+function compareReports(current: Report, text: string): string {
+  if (!text.trim()) return ''
+  let other: Report
+  try {
+    other = JSON.parse(text)
+  } catch {
+    return 'Paste a complete checksum report.'
+  }
+  if (
+    other?.cluster !== current.cluster ||
+    other?.table !== current.table ||
+    other?.algorithm !== current.algorithm
+  ) {
+    return 'Choose a report for the same cluster, table and algorithm.'
+  }
+  if (
+    !Array.isArray(other.groups) ||
+    other.groups.some(
+      (g) =>
+        !Number.isSafeInteger(g?.group) ||
+        !Number.isSafeInteger(g?.revision) ||
+        !Number.isSafeInteger(g?.rows) ||
+        typeof g?.sha256 !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(g.sha256),
+    ) ||
+    new Set(other.groups.map((g) => g.group)).size !== other.groups.length
+  ) {
+    return 'The report contains invalid group data.'
+  }
+  const matching: number[] = []
+  const changed: number[] = []
+  const failed: number[] = []
+  for (const group of current.groups) {
+    const row = other.groups.find((g) => g.group === group.group)
+    if (!row) continue
+    if (row.revision !== group.revision) changed.push(group.group)
+    else if (row.rows !== group.rows || row.sha256 !== group.sha256) failed.push(group.group)
+    else matching.push(group.group)
+  }
+  const summary = [
+    failed.length && 'Checksum mismatch in groups ' + failed.join(', ') + '.',
+    changed.length &&
+      'Different revisions in groups ' + changed.join(', ') + '. Pause writes and recalculate.',
+    matching.length && 'Matching checksums for groups ' + matching.join(', ') + '.',
+  ].filter(Boolean)
+  return summary.join(' ') || 'No groups in common.'
+}
+
+function Integrity({ name }: { name: string }) {
+  const { client, status } = usePeer()
+  const [report, setReport] = useState<Report>()
+  const [reference, paste] = useState('')
+  const [error, fail] = useState('')
+  const [busy, wait] = useState(false)
+  const calculate = async () => {
+    wait(true)
+    fail('')
+    setReport(undefined)
+    try {
+      const data = await client.checksums(name)
+      setReport({ cluster: status.cluster, peer: status.node.name, table: name, ...data })
+    } catch (e) {
+      fail(problem(e))
+    } finally {
+      wait(false)
+    }
+  }
+  return (
+    <article class="panel">
+      <div class="bar">
+        <h2>Compare replicas</h2>
+        <Tables />
+      </div>
+      <p>Calculate SHA-256 for the rows in each local group. A large table may take a while.</p>
+      <div class="bar">
+        <button class="secondary" disabled={busy || status.role !== 'admin'} onClick={calculate}>
+          {busy ? 'Calculating…' : 'Calculate checksums'}
+        </button>
+        {report && <CopyButton text={pretty(report)} title="Copy checksum report" />}
+      </div>
+      <ErrorBox text={error} />
+      {report && (
+        <>
+          <p class="hint">
+            {report.peer} · {report.table} · {report.algorithm}
+          </p>
+          <div class="table-wrap" role="region" aria-label="Row checksums" tabIndex={0}>
+            <table>
+              <thead>
+                <tr>
+                  <th>Group</th>
+                  <th>Revision</th>
+                  <th>Rows</th>
+                  <th>SHA-256</th>
+                </tr>
+              </thead>
+              <tbody>
+                {report.groups.map((g) => (
+                  <tr key={g.group}>
+                    <td>{g.group}</td>
+                    <td>{number(g.revision)}</td>
+                    <td>{number(g.rows)}</td>
+                    <td>
+                      <code>{g.sha256}</code>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p>
+            Paste the report from another eligible peer. Only shared groups at the same revision are
+            compared. The report stays in this tab.
+          </p>
+          <label>
+            Comparison report
+            <textarea
+              rows={3}
+              maxLength={48000}
+              spellcheck={false}
+              value={reference}
+              onInput={(e) => paste(e.currentTarget.value)}
+            />
+          </label>
+          <p role="status">{compareReports(report, reference)}</p>
+        </>
+      )}
+    </article>
+  )
+}
+
 export function Recovery() {
-  const { status, client, refresh, toast } = usePeer()
+  const { status, client, refresh, toast, table } = usePeer()
   const [action, choose] = useState<'backup' | 'checkpoint'>()
   const [busy, wait] = useState(false)
   const [error, fail] = useState('')
@@ -174,7 +309,7 @@ export function Recovery() {
       {!admin && (
         <p class="placement-note">
           <ShieldCheck />
-          Only an administrator can start a backup or checkpoint.
+          Only an administrator can start a backup, checkpoint or checksum calculation.
         </p>
       )}
       <div class="split equal">
@@ -223,8 +358,12 @@ export function Recovery() {
           </p>
         </article>
       )}
+      {table && <Integrity key={table.name} name={table.name} />}
       <article class="panel">
-        <h2>Local storage</h2>
+        <div class="bar">
+          <h2>Local storage</h2>
+          <span class="badge">TLS · {status.tls_phase}</span>
+        </div>
         <div class="table-wrap" role="region" aria-label="Checkpoint progress" tabIndex={0}>
           <table>
             <thead>

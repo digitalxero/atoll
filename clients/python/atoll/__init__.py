@@ -201,6 +201,10 @@ class Client:
     def backup(self, groups: Sequence[int] = ()) -> dict[str, Any]:
         return self._json("admin/backup", {"groups": groups})
 
+    def checksums(self, table: str, groups: Sequence[int] = ()) -> dict[str, Any]:
+        """Compute row digests for authorized groups at a read barrier."""
+        return self._json("admin/checksums", {"table": table, "groups": groups})
+
     def checkpoint(self) -> dict[str, Any]:
         return self._json("admin/checkpoint", {})
 

@@ -45,6 +45,7 @@ type Client interface {
 	Transaction() TransactionBuilder
 	Pipeline(ctx context.Context, writes []map[string]any) ([]map[string]any, error)
 	Backup(ctx context.Context, groups ...uint64) (map[string]any, error)
+	Checksums(ctx context.Context, table string, groups ...uint64) (map[string]any, error)
 	Changes(ctx context.Context, table, cursor string, snapshot bool) (Stream, error)
 	Checkpoint(context.Context) (map[string]any, error)
 	Transfer(ctx context.Context, group, target uint64) (map[string]any, error)
@@ -219,6 +220,12 @@ func (c *client) Backup(ctx context.Context, groups ...uint64) (map[string]any, 
 		groups = []uint64{}
 	}
 	return send[map[string]any](ctx, c, "admin/backup", map[string]any{"groups": groups})
+}
+func (c *client) Checksums(ctx context.Context, table string, groups ...uint64) (map[string]any, error) {
+	if groups == nil {
+		groups = []uint64{}
+	}
+	return send[map[string]any](ctx, c, "admin/checksums", map[string]any{"table": table, "groups": groups})
 }
 func (c *client) Pipeline(ctx context.Context, writes []map[string]any) ([]map[string]any, error) {
 	ids := make([]string, len(writes))

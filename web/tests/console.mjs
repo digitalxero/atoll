@@ -208,6 +208,34 @@ try {
   await click('Create backup')
   await click('Confirm backup')
   await see('Backup created')
+  await click('Calculate checksums')
+  await see('Copy checksum report')
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async (text) => (window.copiedReport = text) },
+    })
+  })
+  await click('Copy checksum report')
+  const report = JSON.parse(await page.evaluate(() => window.copiedReport))
+  assert.equal(report.algorithm, 'atoll-rows-v1')
+  assert.equal(report.table, 'orders')
+  assert.deepEqual(
+    report.groups.map((g) => g.group),
+    [1, 2],
+  )
+  assert.ok(report.groups.every((g) => /^[0-9a-f]{64}$/.test(g.sha256)))
+  const compare = page.getByLabel('Comparison report')
+  await compare.fill(JSON.stringify(report))
+  await see('Matching checksums for groups 1, 2.')
+  report.groups[0].revision++
+  report.groups[1].sha256 = 'a'.repeat(64)
+  await compare.fill(JSON.stringify(report))
+  await page.getByText(/Checksum mismatch in groups 2\. Different revisions in groups 1/).waitFor()
+  report.cluster = 'unrelated'
+  await compare.fill(JSON.stringify(report))
+  await see('Choose a report for the same cluster, table and algorithm.')
+  await compare.clear()
   await audit('recovery')
   await layout('recovery')
   await route('Tables')
@@ -223,6 +251,7 @@ try {
   assert.equal(await btn('Insert row').count(), 0)
   await route('Recovery')
   assert.equal(await btn('Create backup').isDisabled(), true)
+  assert.equal(await btn('Calculate checksums').isDisabled(), true)
   assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0)
   assert.equal((await context.cookies()).length, 0)
   await page.reload()

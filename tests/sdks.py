@@ -24,6 +24,7 @@ def sdk_env(home: Path) -> dict[str, str]:
         **os.environ,
         "ATOLL_URL": f"https://{peer['host']}:{peer['api']}",
         "ATOLL_TOKEN": credentials["writer"],
+        "ATOLL_TEST_ADMIN": credentials["admin"],
         "ATOLL_CA": ca,
         "ATOLL_TEST_CA_PEM": Path(ca).read_text(),
         "NODE_EXTRA_CA_CERTS": ca,

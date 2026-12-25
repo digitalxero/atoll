@@ -19,6 +19,17 @@ test(
   async () => {
     const db = new Client(process.env.ATOLL_URL, process.env.ATOLL_TOKEN);
     assert.equal((await db.status()).ready, true);
+    await assert.rejects(db.checksums("orders"), { code: "42501" });
+    if (process.env.ATOLL_TEST_ADMIN) {
+      const admin = new Client(
+        process.env.ATOLL_URL,
+        process.env.ATOLL_TEST_ADMIN,
+      );
+      const checks = await admin.checksums("orders", [1]);
+      assert.equal(checks.algorithm, "atoll-rows-v1");
+      assert.equal(checks.groups.length, 1);
+      assert.match(checks.groups[0].sha256, /^[a-f0-9]{64}$/);
+    }
     assert.ok(
       (await db.tables()).tables.some((t) => t.schema.name === "orders"),
     );

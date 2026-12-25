@@ -40,6 +40,8 @@ atoll checksums orders
 
 Readiness requires local groups to be serviceable. Liveness is independent of quorum. Inspect each group's leader and applied index. Preserve a majority in every affected group during maintenance. A two-voter group will be unavailable while either voter is stopped. The default tick is 100 ms, heartbeat is two ticks and base election timeout is twelve ticks. The default group request timeout is 10 seconds. Test inter-region latency and outages before setting client deadlines.
 
+In Reef, open **Recovery** and choose **Calculate checksums**. Copy the report to a trusted operator session on another eligible peer and paste it into **Comparison report**. The comparison runs locally in that browser. Different revisions are shown separately from mismatched contents.
+
 Compare `checksums` between eligible peers at the **same group revision**. A concurrent writer can invalidate a comparison. The digest covers canonical rows sorted by encoded primary key. Use `--group N` to limit the work. Checksumming a large group can delay other operations. [Configure metrics and traces](./observability.md) to watch latency, capacity, quorum and replication lag.
 
 ## Maintenance and failover

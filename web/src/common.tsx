@@ -28,6 +28,7 @@ export type PeerClient = Pick<
   | 'write'
   | 'changes'
   | 'backup'
+  | 'checksums'
   | 'checkpoint'
   | 'transfer'
 >

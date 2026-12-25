@@ -25,6 +25,15 @@ class ClientTests(unittest.TestCase):
         db = Client(url, os.environ["ATOLL_TOKEN"], ca, timeout=10)
         self.assertTrue(db.status()["ready"])
         self.assertTrue(db.tables()["tables"])
+        with self.assertRaises(AtollError) as denied:
+            db.checksums("orders")
+        self.assertEqual(denied.exception.code, "42501")
+        if token := os.getenv("ATOLL_TEST_ADMIN"):
+            admin = Client(url, token, ca, timeout=10)
+            checks = admin.checksums("orders", [1])
+            self.assertEqual(checks["algorithm"], "atoll-rows-v1")
+            self.assertEqual(len(checks["groups"]), 1)
+            self.assertRegex(checks["groups"][0]["sha256"], "^[a-f0-9]{64}$")
         key = {"customer_id": "sdk-py", "id": "9007199254740993"}
         rid = uuid.uuid4()
         row = {**key, "status": "🍎"}
