@@ -2,6 +2,7 @@
 //! Hidden result columns live at the end of a query row. They are never
 //! registered with the wildcard or name resolver.
 use super::*;
+use crate::sql::set_function::SetFunction;
 use ast::{FunctionArg, FunctionArgExpr, FunctionArguments, SelectItem};
 
 struct Ranking {
@@ -13,6 +14,7 @@ struct Ranking {
 pub(super) struct Computed {
     rankings: Vec<Ranking>,
     expansion: Option<Term>,
+    set: Option<SetFunction>,
 }
 
 fn expression(item: &SelectItem) -> Option<&Expr> {
@@ -77,7 +79,7 @@ fn cost(row: &[Cell]) -> usize {
 
 impl Computed {
     pub(super) fn active(&self) -> bool {
-        self.expansion.is_some() || !self.rankings.is_empty()
+        self.expansion.is_some() || self.set.is_some() || !self.rankings.is_empty()
     }
 
     pub(super) fn bind(&mut self, b: &mut Binder, items: &[SelectItem]) -> Result<Output> {
@@ -147,6 +149,7 @@ impl Computed {
                 let bound = b.bind(input, Some(Kind::SmallintArray))?;
                 if bound.kind != Kind::SmallintArray
                     || bound.aggregate()
+                    || self.set.is_some()
                     || self.expansion.as_ref().is_some_and(|old| old != &bound)
                 {
                     return Err(Fault::unsupported(
@@ -166,6 +169,14 @@ impl Computed {
                     start + ranks + n,
                     kind,
                 ));
+            } else if let Some(expr) = expression(item)
+                && let Some((function, set)) = SetFunction::projection(b, expr)?
+            {
+                if self.expansion.is_some() || self.set.is_some() {
+                    return Err(Fault::unsupported("one set function per SELECT"));
+                }
+                out.push(field(item, function, start + ranks, set.kind()));
+                self.set = Some(set);
             } else {
                 out.extend(b.project(std::slice::from_ref(item))?);
             }
@@ -219,6 +230,9 @@ impl Computed {
                     Arc::make_mut(&mut rows[*idx]).push(Some(result));
                 }
             }
+        }
+        if let Some(set) = &self.set {
+            *rows = set.expand(ctx, std::mem::take(rows))?;
         }
         if let Some(values) = &self.expansion {
             let mut expanded = Vec::new();

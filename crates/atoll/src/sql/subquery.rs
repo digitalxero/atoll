@@ -5,13 +5,15 @@ use super::{
     expr::{Binder, Op},
     name,
     query::{Join, source_name},
+    set_function::SetFunction,
 };
 use crate::{
     error::{Fault, Result},
     schema::{Cell, Kind},
 };
 use sqlparser::ast::{
-    Expr, GroupByExpr, Query, SelectItem, SetExpr, visit_expressions, visit_relations,
+    BinaryOperator, Expr, GroupByExpr, Query, SelectItem, SetExpr, SetOperator, SetQuantifier,
+    visit_expressions, visit_relations,
 };
 use std::{collections::BTreeSet, ops::ControlFlow, sync::Arc};
 
@@ -27,7 +29,7 @@ pub(super) async fn preload(s: &Session, q: &Query, b: &mut Binder) -> Result<()
         | Expr::InSubquery { subquery: sub, .. } => {
             visit_relations(sub.as_ref(), |n| match name(n) {
                 Ok(n) => {
-                    if !matches!(n.as_str(), "generate_series" | "unnest") {
+                    if !SetFunction::recognizes(&n) {
                         names.insert(n);
                     }
                     ControlFlow::Continue(())
@@ -54,15 +56,15 @@ pub(super) struct Nested {
     predicate: Option<Term>,
     projection: Term,
     negate: Option<bool>,
-    left: Option<Term>,
+    left: Option<Arc<Term>>,
+    expansion: Option<SetFunction>,
     array: bool,
     sorted: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 enum Source {
     Table(String, Join),
-    Series(Term, Term),
-    Unnest(Term),
+    Function(SetFunction),
 }
 impl Binder {
     pub fn array_query(&mut self, q: &Query) -> Result<Term> {
@@ -88,16 +90,77 @@ impl Binder {
     }
 
     pub fn nested(&mut self, q: &Query, negate: Option<bool>, left: Option<Term>) -> Result<Term> {
-        let invalid = || Fault::unsupported("subquery shape");
-        let SetExpr::Select(s) = q.body.as_ref() else {
-            return Err(invalid());
-        };
         if q.with.is_some()
             || q.limit_clause.is_some()
             || q.order_by.is_some()
             || q.fetch.is_some()
             || !q.locks.is_empty()
-            || s.distinct.is_some()
+        {
+            return Err(Fault::unsupported("subquery shape"));
+        }
+        self.nested_set(&q.body, negate, left.map(Arc::new))
+    }
+
+    fn nested_set(
+        &mut self,
+        body: &SetExpr,
+        negate: Option<bool>,
+        left: Option<Arc<Term>>,
+    ) -> Result<Term> {
+        let invalid = || Fault::unsupported("subquery shape");
+        // Duplicates cannot change IN or EXISTS. Combine each arm's truth
+        // value with SQL's three-valued logic and share the bound left side.
+        if let Some(negative) = negate {
+            if let SetExpr::SetOperation {
+                op: SetOperator::Union,
+                set_quantifier: SetQuantifier::All | SetQuantifier::Distinct | SetQuantifier::None,
+                left: a,
+                right: b,
+            } = body
+            {
+                let a = self.nested_set(a, negate, left.clone())?;
+                let b = self.nested_set(b, negate, left)?;
+                let op = if negative {
+                    BinaryOperator::And
+                } else {
+                    BinaryOperator::Or
+                };
+                return Ok(Term {
+                    kind: Kind::Boolean,
+                    op: Op::Binary(op, Box::new(a), Box::new(b)),
+                });
+            }
+            if let SetExpr::Values(v) = body {
+                if v.rows.is_empty() || v.rows.len() > crate::schema::MAX_ROWS {
+                    return Err(invalid());
+                }
+                let mut terms = Vec::with_capacity(v.rows.len());
+                for row in &v.rows {
+                    let [value] = row.as_slice() else {
+                        return Err(invalid());
+                    };
+                    let t = self.bind(value, left.as_ref().map(|a| a.kind))?;
+                    if t.aggregate() {
+                        return Err(Fault::new("42803", "aggregate in VALUES"));
+                    }
+                    if let Some(a) = &left {
+                        terms.push(t.cast(a.kind));
+                    }
+                }
+                let op = match left {
+                    Some(a) => Op::In(a, terms, negative),
+                    None => Op::Constant(Some((!negative).to_string())),
+                };
+                return Ok(Term {
+                    kind: Kind::Boolean,
+                    op,
+                });
+            }
+        }
+        let SetExpr::Select(s) = body else {
+            return Err(invalid());
+        };
+        if s.distinct.is_some()
             || s.into.is_some()
             || s.having.is_some()
             || !matches!(&s.group_by,GroupByExpr::Expressions(exprs,mods) if exprs.is_empty()&&mods.is_empty())
@@ -110,7 +173,7 @@ impl Binder {
         let mut relations = Vec::new();
         let mut aliases = BTreeSet::new();
         for source in &s.from {
-            use sqlparser::ast::{FunctionArg, FunctionArgExpr, TableFactor};
+            use sqlparser::ast::TableFactor;
             if let TableFactor::Table {
                 name: n,
                 args: Some(args),
@@ -127,32 +190,9 @@ impl Binder {
                 if !source.joins.is_empty() || !aliases.insert(alias.clone()) {
                     return Err(invalid());
                 }
-                let (relation, kind) = match (function.as_str(), args.args.as_slice()) {
-                    (
-                        "generate_series",
-                        [
-                            FunctionArg::Unnamed(FunctionArgExpr::Expr(start)),
-                            FunctionArg::Unnamed(FunctionArgExpr::Expr(end)),
-                        ],
-                    ) => (
-                        Source::Series(
-                            self.bind(start, Some(Kind::Integer))?,
-                            self.bind(end, Some(Kind::Integer))?,
-                        ),
-                        Kind::Integer,
-                    ),
-                    ("unnest", [FunctionArg::Unnamed(FunctionArgExpr::Expr(input))]) => {
-                        let term = self.bind(input, Some(Kind::TextArray))?;
-                        let kind = match term.kind {
-                            Kind::TextArray => Kind::Text,
-                            Kind::SmallintArray => Kind::Smallint,
-                            _ => return Err(Fault::new("42804", "expected array argument")),
-                        };
-                        (Source::Unnest(term), kind)
-                    }
-                    _ => return Err(invalid()),
-                };
-                relations.push(relation);
+                let set = SetFunction::bind(self, &function, &args.args)?;
+                let kind = set.kind();
+                relations.push(Source::Function(set));
                 self.columns
                     .push((alias.clone(), super::Field { name: alias, kind }));
                 continue;
@@ -177,18 +217,29 @@ impl Binder {
             }
         }
         let predicate = self.predicate(s.selection.as_ref())?;
-        let projection = if negate.is_some() && left.is_none() {
+        let expr = match s.projection.as_slice() {
+            [SelectItem::UnnamedExpr(expr)] | [SelectItem::ExprWithAlias { expr, .. }] => {
+                Some(expr)
+            }
+            _ => None,
+        };
+        let expansion = if let Some(expr) = expr {
+            SetFunction::projection(self, expr)?.map(|(_, set)| set)
+        } else {
+            None
+        };
+        let projection = if let Some(set) = &expansion {
+            Term {
+                kind: set.kind(),
+                op: Op::Column(self.columns.len()),
+            }
+        } else if negate.is_some() && left.is_none() {
             Term {
                 op: Op::Constant(Some("true".into())),
                 kind: Kind::Boolean,
             }
         } else {
-            match s.projection.as_slice() {
-                [SelectItem::UnnamedExpr(expr)] | [SelectItem::ExprWithAlias { expr, .. }] => {
-                    self.bind(expr, left.as_ref().map(|l| l.kind))?
-                }
-                _ => return Err(invalid()),
-            }
+            self.bind(expr.ok_or_else(invalid)?, left.as_ref().map(|l| l.kind))?
         };
         self.columns.truncate(self.outer);
         self.outer = outer;
@@ -203,6 +254,7 @@ impl Binder {
                 relations,
                 predicate,
                 projection,
+                expansion,
                 negate,
                 left,
                 array: false,
@@ -215,46 +267,13 @@ impl Nested {
     pub fn evaluate(&self, ctx: &Eval<'_>, outer: &[Cell]) -> Result<Cell> {
         let mut candidates = vec![Arc::new(outer.to_vec())];
         for relation in &self.relations {
-            let series;
-            let (rows, join) = match relation {
+            candidates = match relation {
                 Source::Table(name, join) => {
-                    (ctx.relations.get(name).ok_or_else(Fault::internal)?, join)
+                    let rows = ctx.relations.get(name).ok_or_else(Fault::internal)?;
+                    join.apply(ctx, candidates, rows, crate::schema::MAX_ROWS)?
                 }
-                Source::Unnest(term) => {
-                    let Some(data) = term.eval(ctx, outer, None)? else {
-                        candidates.clear();
-                        break;
-                    };
-                    let values = crate::schema::text_array(&data)?;
-                    if values.len() > 65536 {
-                        return Err(Fault::too_large());
-                    }
-                    series = values.into_iter().map(|v| Arc::new(vec![v])).collect();
-                    (&series, &Join::default())
-                }
-                Source::Series(a, b) => {
-                    let value = |t: &Term| {
-                        t.eval(ctx, outer, None)?
-                            .map(|s| {
-                                s.parse::<i32>()
-                                    .map_err(|_| Fault::invalid("expected integer bounds"))
-                            })
-                            .transpose()
-                    };
-                    let (Some(a), Some(b)) = (value(a)?, value(b)?) else {
-                        candidates.clear();
-                        break;
-                    };
-                    if b.saturating_sub(a) > 65535 {
-                        return Err(Fault::too_large());
-                    }
-                    series = (a..=b)
-                        .map(|n| Arc::new(vec![Some(n.to_string())]))
-                        .collect::<Vec<_>>();
-                    (&series, &Join::default())
-                }
+                Source::Function(set) => set.expand(ctx, candidates)?,
             };
-            candidates = join.apply(ctx, candidates, rows, 65_536)?;
         }
         let mut matched = Vec::new();
         for row in candidates {
@@ -264,6 +283,9 @@ impl Nested {
                 continue;
             }
             matched.push(row);
+        }
+        if let Some(set) = &self.expansion {
+            matched = set.expand(ctx, matched)?;
         }
         if self.array {
             let mut values = matched

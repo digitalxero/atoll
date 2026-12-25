@@ -48,6 +48,8 @@ The compatibility version reported at startup is `16.0 (Atoll …)`. It is a cli
 
 The preview has two independent PostgreSQL roles. The role membership catalog is empty. The role and placement checks apply even when `\dp` shows no PostgreSQL grants. `pg_settings` and `current_setting` expose supported session parameters.
 
+Atoll shards are internal to a table. They do not appear as PostgreSQL partitions, so `pg_partition_ancestors` returns an empty set for an Atoll relation. The executor supports one set-returning function per select list, including bounded integer `generate_series` and one-dimensional `unnest`. Array subscripts start at one. An empty array has cardinality zero and a null `array_length`.
+
 Size functions report **logical bytes on this peer**. `pg_table_size` counts committed rows with encoding overhead, `pg_indexes_size` counts encoded primary keys, and `pg_total_relation_size` adds the two. `pg_database_size` totals the hosted groups. These functions scan local data with quorum reads. They omit logs, spare pages and checkpoints. Shared Raft files prevent a per-table disk allocation figure. Use filesystem metrics for disk provisioning.
 
 ## SQL surface
@@ -63,3 +65,5 @@ No general `ALTER TABLE`, foreign keys, secondary indexes, sequences, stored pro
 ## Driver checks
 
 The [integration suite](../tests/e2e.py) runs real peers. It covers psql, psycopg, asyncpg, tokio-postgres, Go pgx, node-postgres and pgJDBC. The exercised paths include TLS verification and bad credentials, binary values, COPY round trips, savepoints, cancellation, cursor fetches and metadata discovery. Each driver covers a different portion of the surface. These checks do not certify an ORM, a migration framework or a complete PostgreSQL conformance suite.
+
+The preview's catalog checks ran locally with psql 15.20, 16.16, 17.12, 18.7 and 19.0. The [driver tests](../tests/drivers.py) also issue the newer clients' constraint lookup on older CI clients.

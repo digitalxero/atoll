@@ -145,6 +145,7 @@ pub(super) fn schema(name: &str) -> Option<Table> {
             ("conislocal", Boolean),
             ("coninhcount", Integer),
             ("conkey", SmallintArray),
+            ("connoinherit", Boolean),
         ],
         "pg_inherits" => &[
             ("inhrelid", Integer),
@@ -611,6 +612,7 @@ pub(super) async fn rows(session: &Session, table: &Table) -> Result<Vec<Arc<Row
                 s("true"),
                 s("0"),
                 key_columns(t)?,
+                s("false"),
             ])),
             "pg_class" => {
                 for (oid, rel, kind, hasindex, am) in [

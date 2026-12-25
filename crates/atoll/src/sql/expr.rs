@@ -76,7 +76,7 @@ pub(super) enum Op {
     Binary(Bin, Box<Term>, Box<Term>),
     Is(Box<Term>, Cell, bool),
     Distinct(Box<Term>, Box<Term>, bool),
-    In(Box<Term>, Vec<Term>, bool),
+    In(Arc<Term>, Vec<Term>, bool),
     Like(Box<Term>, Box<Term>, bool, bool),
     Call(String, Vec<Term>),
     Case(Vec<(Term, Term)>, Box<Term>),
@@ -581,11 +581,14 @@ fn builtin(name: &str, args: &[Cell], ctx: &Eval<'_>) -> Result<Cell> {
             .map(str::to_owned),
         "pg_get_expr" => args[0].clone(),
         "pg_relation_is_publishable" => boolean(false),
-        "array_upper" if first().is_some() && args[1].as_deref() == Some("1") => {
-            let len = crate::schema::text_array(first().unwrap())?.len();
-            (len > 0).then(|| len.to_string())
+        "array_upper" | "array_length" | "cardinality" => {
+            let Some(raw) = first() else { return Ok(None) };
+            if name != "cardinality" && args[1].as_deref() != Some("1") {
+                return Ok(None);
+            }
+            let len = crate::schema::text_array(raw)?.len();
+            (len > 0 || name == "cardinality").then(|| len.to_string())
         }
-        "array_upper" => None,
         "array_item" => match (first(), args[1].as_deref()) {
             (Some(s), Some(i)) => i
                 .parse::<usize>()
@@ -1077,7 +1080,7 @@ impl Binder {
                     .iter()
                     .map(|x| self.bind(x, Some(v.kind)).map(|arg| arg.cast(v.kind)))
                     .collect::<Result<Vec<_>>>()?;
-                Ok(Term::new(Boolean, Op::In(Box::new(v), items, *negated)))
+                Ok(Term::new(Boolean, Op::In(Arc::new(v), items, *negated)))
             }
             Expr::Between {
                 expr,
@@ -1165,12 +1168,20 @@ impl Binder {
                     };
                     return Ok(Term::new(kind, Op::Call(access.into(), vec![term])));
                 }
-                let [ast::AccessExpr::Subscript(ast::Subscript::Index { index })] =
-                    access_chain.as_slice()
-                else {
-                    return Err(Fault::unsupported("multidimensional array"));
+                use ast::{
+                    AccessExpr::{Dot, Subscript},
+                    Subscript::Index,
                 };
-                let v = self.bind(root, Some(TextArray))?;
+                let (v, index) = match (root.as_ref(), access_chain.as_slice()) {
+                    (root, [Subscript(Index { index })]) => {
+                        (self.bind(root, Some(TextArray))?, index)
+                    }
+                    (
+                        Expr::Identifier(alias),
+                        [Dot(Expr::Identifier(field)), Subscript(Index { index })],
+                    ) => (self.column(Some(&ident(alias)), &ident(field))?, index),
+                    _ => return Err(Fault::unsupported("multidimensional array")),
+                };
                 let element = match v.kind {
                     TextArray => Text,
                     SmallintArray => Smallint,
@@ -1376,9 +1387,15 @@ impl Binder {
                 args.push(self.bind(values[0], Some(Integer))?);
                 Boolean
             }
-            ("array_upper", 2) => {
-                args.push(self.bind(values[0], Some(TextArray))?);
-                args.push(self.bind(values[1], Some(Integer))?);
+            ("array_upper" | "array_length", 2) | ("cardinality", 1) => {
+                let array = self.bind(values[0], Some(TextArray))?;
+                if !matches!(array.kind, TextArray | SmallintArray) {
+                    return Err(Fault::new("42804", "expected array argument"));
+                }
+                args.push(array);
+                if let Some(dimension) = values.get(1) {
+                    args.push(self.bind(dimension, Some(Integer))?.cast(Integer));
+                }
                 Integer
             }
             ("pg_backend_pid", 0) => Integer,

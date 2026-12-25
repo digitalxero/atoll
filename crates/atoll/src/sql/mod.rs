@@ -5,6 +5,7 @@ mod catalog;
 mod expr;
 mod mutation;
 mod query;
+mod set_function;
 mod subquery;
 
 use crate::{

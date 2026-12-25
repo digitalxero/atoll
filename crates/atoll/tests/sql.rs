@@ -56,6 +56,82 @@ async fn typed_plans_optimistic_transactions_and_relational_operators() {
     let mut expected = data(&["a/b", "10 kB", "-3072 kB", "UTC"]);
     expected.extend([None, Some("a,x.b,x.c".into())]);
     assert_eq!(metadata.rows, [expected]);
+    // psql 17+ asks for ACL array lengths. Empty arrays and missing
+    // dimensions return NULL, unlike cardinality of an empty array.
+    let lengths = execute(
+        &mut reader,
+        "SELECT pg_catalog.array_length(ARRAY['a', NULL, 'b'], 1),
+                array_length('{2,3}'::smallint[], 1), cardinality('{}'::text[]),
+                array_length('{}'::text[], 1), array_length(ARRAY['a'], 2),
+                array_length(NULL::text[], 1)",
+        &[],
+    )
+    .await
+    .unwrap();
+    let mut expected = data(&["3", "2", "0"]);
+    expected.extend([None, None, None]);
+    assert_eq!(lengths.rows, [expected]);
+    // Unpartitioned tables have no ancestors. psql 18+ unions that
+    // empty set with the relation itself to discover constraints.
+    assert!(
+        execute(&mut reader, "SELECT pg_partition_ancestors('orders')", &[])
+            .await
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+    let matches = execute(
+        &mut reader,
+        "
+        SELECT 'orders'::regclass IN (
+                  SELECT pg_catalog.pg_partition_ancestors('orders')
+                  UNION ALL VALUES ('orders'::pg_catalog.regclass)),
+               3 NOT IN (SELECT generate_series(1,2) UNION VALUES (3)),
+               3 IN (SELECT 1 UNION ALL VALUES (NULL)),
+               3 NOT IN (SELECT 1 UNION ALL VALUES (NULL)),
+               1 IN (SELECT 1 UNION ALL VALUES (NULL)),
+               NULL::integer IN (SELECT generate_series(2,1)),
+               NOT EXISTS (SELECT pg_partition_ancestors('orders'))",
+        &[],
+    )
+    .await
+    .unwrap();
+    let mut expected = data(&["true", "false"]);
+    expected.extend([None, None]);
+    expected.extend(data(&["true", "false", "true"]));
+    assert_eq!(matches.rows, [expected]);
+    let expanded = execute(
+        &mut reader,
+        "
+        SELECT n, unnest(v) AS item FROM (
+            VALUES (1, '{2,NULL,3}'::smallint[]), (2, '{9}'::smallint[])
+        ) AS t(n,v) WHERE n = 1",
+        &[],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        expanded.rows,
+        [
+            data(&["1", "2"]),
+            vec![Some("1".into()), None],
+            data(&["1", "3"])
+        ]
+    );
+    assert!(
+        execute(&mut reader, "SELECT generate_series(1,65537)", &[])
+            .await
+            .is_err()
+    );
+    assert!(
+        execute(
+            &mut reader,
+            "SELECT pg_partition_ancestors('missing_relation')",
+            &[]
+        )
+        .await
+        .is_err()
+    );
     // psql 15 includes memberships via a correlated JOIN. Newer clients
     // query the same catalog separately from the role listing.
     let roles = execute(

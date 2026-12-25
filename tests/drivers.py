@@ -63,6 +63,19 @@ def psql():
         "SET application_name = 'atoll-test'; SELECT current_setting('application_name')"
     )
     assert config.returncode == 0 and "atoll-test" in config.stdout, config.stderr
+    # Keep the newer psql catalog paths exercised on older CI clients too.
+    key = run("""
+        SELECT c.conname, a.attname, pg_catalog.array_length(c.conkey,1), c.connoinherit
+        FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_attribute a
+          ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
+        WHERE c.conrelid IN (SELECT pg_catalog.pg_partition_ancestors('orders')
+                             UNION ALL VALUES ('orders'::pg_catalog.regclass))
+          AND c.contype = 'p'
+    """)
+    assert key.returncode == 0 and key.stdout.strip() == "orders_pkey|customer_id|2|f", (
+        key.stdout,
+        key.stderr,
+    )
     print(
         "psql verified TLS, SCRAM-PLUS, rejection cases, roles, settings, verbose catalogs and TABLE"
     )
