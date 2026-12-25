@@ -50,6 +50,15 @@ enum WriteMode {
     Update,
     Delete,
 }
+#[derive(Clone, Copy, ValueEnum)]
+enum Credential {
+    Reader,
+    Writer,
+    Admin,
+    Metrics,
+    PgWriter,
+    PgReader,
+}
 #[derive(Subcommand)]
 enum Command {
     /// Print an editable topology file. No credentials are included.
@@ -77,6 +86,17 @@ enum Command {
     },
     /// Serve a previously provisioned node.
     Serve,
+    /// Output one local secret from client.toml. Keep stdout private.
+    Credential {
+        #[arg(value_enum)]
+        role: Credential,
+    },
+    /// Replace all six client secrets on a stopped peer. Restart to activate.
+    RotateCredentials {
+        /// Finish installing a pair left by an interrupted rotation.
+        #[arg(long)]
+        resume: bool,
+    },
     /// Start a single-node service. Only bootstrap when the directory is empty.
     Run {
         #[arg(long, default_value = "./data")]
@@ -234,6 +254,28 @@ async fn main() -> Result<()> {
             service::serve(&home, signal()).await?;
         }
         Command::Serve => service::serve(&home, signal()).await?,
+        Command::Credential { role } => {
+            let c = Credentials::load(&home)?;
+            let value = match role {
+                Credential::Reader => c.reader,
+                Credential::Writer => c.writer,
+                Credential::Admin => c.admin,
+                Credential::Metrics => c.metrics,
+                Credential::PgWriter => c.pg_password,
+                Credential::PgReader => c.pg_reader_password,
+            };
+            ensure!(
+                value.len() == 64 && value.bytes().all(|c| c.is_ascii_hexdigit()),
+                "invalid credential format"
+            );
+            println!("{value}");
+        }
+        Command::RotateCredentials { resume } => {
+            atoll::config::rotate_credentials(&home, resume)?;
+            println!(
+                "Replaced local credentials. Distribute the new secrets and restart this peer."
+            );
+        }
         Command::Status => print(client(&home, false)?.status().await?)?,
         Command::Tables => print(client(&home, false)?.tables().await?)?,
         Command::Sql { sql, params } => print(

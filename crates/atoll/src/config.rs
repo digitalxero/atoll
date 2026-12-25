@@ -1,4 +1,5 @@
 //! Bootstrap and immutable cluster topology. Every voter checks the same layout digest.
+mod rotation;
 use crate::{
     error::{Fault, Result as DbResult},
     schema::{Column, Exclusion, Kind, Row, Table},
@@ -9,6 +10,7 @@ use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     KeyUsagePurpose,
 };
+pub use rotation::rotate_credentials;
 use rustls::{
     ClientConfig, RootCertStore, ServerConfig,
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
@@ -428,7 +430,9 @@ pub struct Verifier {
 }
 impl Verifier {
     fn new(password: &str) -> Result<Self> {
-        let salt = Uuid::new_v4().as_bytes().to_vec();
+        Self::with_salt(password, Uuid::new_v4().as_bytes().to_vec())
+    }
+    fn with_salt(password: &str, salt: Vec<u8>) -> Result<Self> {
         let data = gen_salted_password(password, &salt, SCRAM_ROUNDS)?;
         let ScramSecret::Verifier {
             salt,
@@ -478,9 +482,10 @@ fn random_secret() -> String {
 }
 impl Credentials {
     pub fn load(home: &Path) -> Result<Self> {
-        Ok(toml::from_str(&fs::read_to_string(
-            home.join("client.toml"),
-        )?)?)
+        rotation::settled(home)?;
+        // A TOML parse error can include the source line and its secret.
+        toml::from_str(&fs::read_to_string(home.join("client.toml"))?)
+            .map_err(|_| anyhow::anyhow!("invalid client.toml"))
     }
     fn generate() -> Self {
         Self {
@@ -570,6 +575,7 @@ fn default_tick() -> u64 {
 impl Node {
     pub fn load(home: &Path) -> Result<Self> {
         let home = home.canonicalize()?;
+        rotation::settled(&home)?;
         let mut n: Self =
             toml::from_str(&fs::read_to_string(home.join("node.toml")).context("read node.toml")?)
                 .context("invalid node configuration")?;

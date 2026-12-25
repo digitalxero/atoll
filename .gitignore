@@ -15,6 +15,12 @@ __pycache__/
 /data/
 *.key
 *.p12
+client.toml
+node.toml
+.credentials.*
+*.redb
+*.atoll
+metrics.token
 .env
 clients/typescript/node_modules/
 clients/typescript/dist/
