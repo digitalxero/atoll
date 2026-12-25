@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 173 66">
+  <title>Atoll</title>
+  <g data-part="symbol" fill="#476AFF">
+<rect x="30" y="10.5" width="4" height="12.5" rx="1.6" transform="rotate(0 32 32)"/>
+<rect x="30" y="9.1" width="4" height="12.5" rx="1.6" transform="rotate(15 32 32)"/>
+<rect x="30" y="7.7" width="4" height="12.5" rx="1.6" transform="rotate(30 32 32)"/>
+<rect x="30" y="6.3" width="4" height="12.5" rx="1.6" transform="rotate(45 32 32)"/>
+<rect x="30" y="4.9" width="4" height="12.5" rx="1.6" transform="rotate(60 32 32)"/>
+<rect x="30" y="3.5" width="4" height="12.5" rx="1.6" transform="rotate(75 32 32)"/>
+<rect x="30" y="2.1" width="4" height="12.5" rx="1.6" transform="rotate(90 32 32)"/>
+<rect x="30" y="0.7" width="4" height="12.5" rx="1.6" transform="rotate(105 32 32)"/>
+<rect x="30" y="10.5" width="4" height="12.5" rx="1.6" transform="rotate(120 32 32)"/>
+<rect x="30" y="9.1" width="4" height="12.5" rx="1.6" transform="rotate(135 32 32)"/>
+<rect x="30" y="7.7" width="4" height="12.5" rx="1.6" transform="rotate(150 32 32)"/>
+<rect x="30" y="6.3" width="4" height="12.5" rx="1.6" transform="rotate(165 32 32)"/>
+<rect x="30" y="4.9" width="4" height="12.5" rx="1.6" transform="rotate(180 32 32)"/>
+<rect x="30" y="3.5" width="4" height="12.5" rx="1.6" transform="rotate(195 32 32)"/>
+<rect x="30" y="2.1" width="4" height="12.5" rx="1.6" transform="rotate(210 32 32)"/>
+<rect x="30" y="0.7" width="4" height="12.5" rx="1.6" transform="rotate(225 32 32)"/>
+<rect x="30" y="10.5" width="4" height="12.5" rx="1.6" transform="rotate(240 32 32)"/>
+<rect x="30" y="9.1" width="4" height="12.5" rx="1.6" transform="rotate(255 32 32)"/>
+<rect x="30" y="7.7" width="4" height="12.5" rx="1.6" transform="rotate(270 32 32)"/>
+<rect x="30" y="6.3" width="4" height="12.5" rx="1.6" transform="rotate(285 32 32)"/>
+<rect x="30" y="4.9" width="4" height="12.5" rx="1.6" transform="rotate(300 32 32)"/>
+<rect x="30" y="3.5" width="4" height="12.5" rx="1.6" transform="rotate(315 32 32)"/>
+<rect x="30" y="2.1" width="4" height="12.5" rx="1.6" transform="rotate(330 32 32)"/>
+<rect x="30" y="0.7" width="4" height="12.5" rx="1.6" transform="rotate(345 32 32)"/>
+</g>
+  <g data-part="word" fill="#060919" transform="translate(74 50.2549) scale(0.0532 -0.0532)">
+    <path transform="translate(-40 0)" d="M226 -14Q173 -14 131 4.5Q89 23 64.5 58Q40 93 40 144Q40 195 64.5 229Q89 263 132 280.5Q175 298 231 298L372 298L372 327Q372 365 348.5 389Q325 413 275 413Q226 413 201 390Q176 367 168 331L59 367Q71 406 97.5 438Q124 470 168.5 489.5Q213 509 276 509Q374 509 430 460Q486 411 486 319L486 128Q486 98 514 98L555 98L555 0L473 0Q437 0 414 18Q391 36 391 66L391 68L373 68Q368 55 353 35.5Q338 16 307.5 1Q277 -14 226 -14ZM245 82Q301 82 336.5 113.5Q372 145 372 199L372 209L239 209Q202 209 180 193Q158 177 158 148Q158 118 181 100Q204 82 245 82Z"/>
+    <path transform="translate(456 0)" d="M260 0Q213 0 183.5 29Q154 58 154 108L154 397L26 397L26 495L154 495L154 652L272 652L272 495L412 495L412 397L272 397L272 128Q272 98 301 98L399 98L399 0Z"/>
+    <path transform="translate(848 0)" d="M306 -14Q232 -14 173.5 16Q115 46 81.5 103Q48 160 48 240L48 255Q48 335 81.5 391.5Q115 448 173.5 478.5Q232 509 306 509Q380 509 439 478.5Q498 448 531.5 391.5Q565 335 565 255L565 240Q565 160 531.5 103Q498 46 439 16Q380 -14 306 -14ZM306 91Q368 91 407.5 130.5Q447 170 447 243L447 252Q447 325 408 364.5Q369 404 306 404Q245 404 205.5 364.5Q166 325 166 252L166 243Q166 170 205.5 130.5Q245 91 306 91Z"/>
+    <path transform="translate(1414 0)" d="M72 0L72 700L190 700L190 0Z"/>
+    <path transform="translate(1629 0)" d="M72 0L72 700L190 700L190 0Z"/>
+  </g>
+</svg>

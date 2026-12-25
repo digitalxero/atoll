@@ -1,0 +1,33 @@
+{
+  "lagoon": {
+    "Sea floor": "#052F36",
+    "Current": "#066B61",
+    "Shallows": "#86F5D5",
+    "Foam": "#EFF8F6",
+    "Salt": "#FFFFFF"
+  },
+  "signal": {
+    "Midnight": "#060919",
+    "Panel": "#10162C",
+    "Voltage": "#476AFF",
+    "Ice": "#70E5FF",
+    "Flash": "#FFAC6A",
+    "Text": "#F3F6FF"
+  },
+  "reef": {
+    "Pulp": "#FFFAE9",
+    "Sunshine": "#FFDF69",
+    "Ink": "#31213F",
+    "Guava": "#FA6849",
+    "Lilac": "#C9B7FF",
+    "Palm": "#ACE3BE"
+  },
+  "meridian": {
+    "Porcelain": "#F5F5F3",
+    "Carbon": "#212124",
+    "Lacquer": "#A21E38",
+    "Lead": "#67676E",
+    "Stone": "#DEE0DE",
+    "White": "#FFFFFF"
+  }
+}
