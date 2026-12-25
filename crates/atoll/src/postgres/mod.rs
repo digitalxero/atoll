@@ -2,6 +2,7 @@
 //! Use pgwire's protocol negotiation and authentication. One task owns each
 //! session, including statements, portals, COPY state and transaction status.
 mod copy;
+mod fastpath;
 mod types;
 mod wire;
 use crate::{
@@ -67,17 +68,34 @@ impl AuthSource for Login {
     }
 }
 struct Codec(DecodeContext);
+enum Frame {
+    Standard(Front),
+    Function(bytes::Bytes),
+}
 impl Decoder for Codec {
-    type Item = Front;
+    type Item = Frame;
     type Error = PgWireError;
-    fn decode(&mut self, src: &mut BytesMut) -> PgWireResult<Option<Front>> {
+    fn decode(&mut self, src: &mut BytesMut) -> PgWireResult<Option<Frame>> {
         if src.len() >= 5 {
             let len = u32::from_be_bytes(src[1..5].try_into().unwrap()) as usize;
+            if len < 4 {
+                return Err(PgWireError::InvalidMessageLength(len));
+            }
             if len > MAX_COMMAND + 4096 {
                 return Err(PgWireError::MessageTooLarge(MAX_COMMAND + 4096, len));
             }
+            // pgwire has no FunctionCall variant. Keep frame boundaries even
+            // when a legacy call and a query arrive in the same TLS record.
+            if src[0] == b'F' {
+                if src.len() < len + 1 {
+                    return Ok(None);
+                }
+                return Ok(Some(Frame::Function(
+                    src.split_to(len + 1).freeze().slice(5..),
+                )));
+            }
         }
-        Front::decode(src, &self.0)
+        Ok(Front::decode(src, &self.0)?.map(Frame::Standard))
     }
 }
 impl Encoder<Back> for Codec {

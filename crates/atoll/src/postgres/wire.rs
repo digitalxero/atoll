@@ -417,15 +417,15 @@ impl Connection {
             let mut buf = BytesMut::new();
             loop {
                 match self.socket.next().await.transpose()? {
-                    Some(Front::CopyData(data)) => {
+                    Some(Frame::Standard(Front::CopyData(data))) => {
                         if buf.len() + data.data.len() > MAX_COMMAND {
                             return Err(Fault::too_large().into());
                         }
                         buf.extend_from_slice(&data.data);
                     }
-                    Some(Front::CopyFail(_)) => return Err(cancelled().into()),
-                    Some(Front::CopyDone(_)) => break,
-                    Some(Front::Flush(_) | Front::Sync(_)) => continue,
+                    Some(Frame::Standard(Front::CopyFail(_))) => return Err(cancelled().into()),
+                    Some(Frame::Standard(Front::CopyDone(_))) => break,
+                    Some(Frame::Standard(Front::Flush(_) | Front::Sync(_))) => continue,
                     _ => return Err(protocol("incomplete COPY FROM STDIN").into()),
                 }
             }
@@ -462,7 +462,18 @@ impl Connection {
         };
         self.complete(format!("COPY {affected}")).await
     }
-    async fn dispatch(&mut self, msg: Front) -> Result<()> {
+    async fn dispatch(&mut self, frame: Frame) -> Result<()> {
+        let msg = match frame {
+            Frame::Standard(msg) => msg,
+            Frame::Function(data) => {
+                let timer = self.shared.stats.begin("postgres.read", None);
+                let response = fastpath::invoke(&mut self.session, &data).await?;
+                self.committed().await?;
+                self.socket.write_buffer_mut().extend_from_slice(&response);
+                timer.finish(true);
+                return self.ready().await;
+            }
+        };
         match msg {
             Front::Query(q) => self.query(&q.query).await?,
             Front::Parse(p) => self.parse(p).await?,
@@ -481,9 +492,12 @@ impl Connection {
         }
         Ok(())
     }
-    async fn run_one(&mut self, msg: Front) -> Result<()> {
-        let extended = msg.is_extended_query() && !matches!(msg, Front::Sync(_));
-        let cancellable = matches!(msg, Front::Query(_) | Front::Execute(_));
+    async fn run_one(&mut self, msg: Frame) -> Result<()> {
+        let extended = matches!(&msg, Frame::Standard(m) if m.is_extended_query() && !matches!(m, Front::Sync(_)));
+        let cancellable = matches!(
+            msg,
+            Frame::Function(_) | Frame::Standard(Front::Query(_) | Front::Execute(_))
+        );
         let limit = self
             .session
             .statement_timeout()
@@ -532,8 +546,8 @@ impl Connection {
                         self.socket.send(report("FATAL",protocol("invalid frontend frame"))).await?;
                         break
                     };
-                    if matches!(message,Front::Terminate(_)){break}
-                    if self.awaiting_sync&&!matches!(message,Front::Sync(_)){continue}
+                    if matches!(message,Frame::Standard(Front::Terminate(_))){break}
+                    if self.awaiting_sync&&!matches!(message,Frame::Standard(Front::Sync(_))){continue}
                     self.run_one(message).await?;
                 }
                 event=self.notifications.recv(),if !self.session.in_transaction()&&!self.channels.is_empty()&&!self.awaiting_sync=>{

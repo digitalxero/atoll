@@ -1,8 +1,11 @@
 // Run using tests/e2e.py --jdbc. All secrets come from a disposable peer.
 import java.math.BigDecimal;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.sql.*;
 import java.util.*;
 import org.postgresql.PGConnection;
+import org.postgresql.fastpath.FastpathArg;
 
 public final class PostgresDriver {
     private static void check(boolean ok, String what) {
@@ -28,6 +31,21 @@ public final class PostgresDriver {
     public static void main(String[] args) throws Exception {
         try (Connection db = connect("extended"); Statement s = db.createStatement()) {
             check(db.isValid(2), "JDBC liveness");
+            var fast = db.unwrap(PGConnection.class).getFastpathAPI();
+            var argsInt = new FastpathArg[]{new FastpathArg(17), new FastpathArg(25)};
+            check(ByteBuffer.wrap(fast.fastpath(177, argsInt)).getInt() == 42, "int4pl FunctionCall");
+            var argsText = new FastpathArg[]{new FastpathArg("coral")};
+            check(new String(fast.fastpath(871, argsText), StandardCharsets.UTF_8).equals("CORAL"), "upper FunctionCall");
+            try {
+                fast.fastpath(0, new FastpathArg[0]);
+                throw new AssertionError("unknown FunctionCall was accepted");
+            } catch (SQLException e) {
+                check("42883".equals(e.getSQLState()), "FunctionCall error");
+            }
+            try (var current = s.executeQuery("SELECT pg_backend_pid()")) {
+                check(current.next() && current.getInt(1) == ByteBuffer.wrap(
+                        fast.fastpath(2026, new FastpathArg[0])).getInt(), "ReadyForQuery after FunctionCall");
+            }
             s.execute("CREATE TABLE jdbc_test (id bigint PRIMARY KEY, label text, total numeric, data bytea)");
             var metadataApi = db.getMetaData();
             try (var names = metadataApi.getTables(null, "public", "jdbc_test", new String[]{"TABLE"})) {
@@ -99,6 +117,6 @@ public final class PostgresDriver {
              ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM jdbc_test")) {
             check(rs.next() && rs.getLong(1) == 8, "simple protocol visibility");
         }
-        System.out.println("pgJDBC verified TLS, channel binding, table, column and composite key discovery, batches, savepoint, numeric, bytea, prepared fetch and COPY");
+        System.out.println("pgJDBC verified TLS, channel binding, FunctionCall, error recovery, metadata, batches, savepoint, numeric, bytea, prepared fetch and COPY");
     }
 }

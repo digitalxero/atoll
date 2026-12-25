@@ -34,14 +34,15 @@ SQL-created tables use the unrestricted group. To keep rows off specific clouds,
 
 | Area | Preview support |
 | --- | --- |
-| Connection | Protocol 3, TLS negotiation, SCRAM-SHA-256 and channel binding, startup parameters, backend keys and cancellation |
+| Connection | Protocol 3.0 and 3.2, direct TLS and SSLRequest, SCRAM-SHA-256 and channel binding, startup parameters, backend keys and cancellation |
 | Simple query | Single and multiple statements, transaction status, command tags and SQLSTATE errors |
 | Extended query | Parse, Bind, Describe, Execute, Close, Flush and Sync. Named statements, text and binary parameters and results, suspended portals and pipelining |
+| Function calls | [FunctionCall and FunctionCallResponse](https://www.postgresql.org/docs/current/protocol-message-formats.html) for [selected scalar functions](../crates/atoll/src/postgres/fastpath.rs), including integer arithmetic, strings and session information. Unknown OIDs return `42883`. |
 | Bulk data | `COPY FROM STDIN` and `COPY TO STDOUT` in text, CSV and binary formats within request limits |
 | Notifications | `LISTEN`, `UNLISTEN` and `NOTIFY` on one peer. Delivery follows commit. Use [native subscriptions](./clients.md) for replicated data changes and replay. |
 | Discovery | Selected `pg_catalog` and information schema views, driver metadata, psql `\dt`, `\d orders`, `\l` and `\du` |
 
-The compatibility version reported at startup is `16.0 (Atoll …)`. It is a client compatibility hint. There is no PostgreSQL WAL interface, replication slot, physical backup protocol, extension loader or unrestricted access to PostgreSQL system functions. Legacy fast-path function calls, large objects and arbitrary server settings are outside preview coverage.
+The compatibility version reported at startup is `16.0 (Atoll …)`. It is a client compatibility hint. There is no PostgreSQL WAL interface, replication slot, physical backup protocol, extension loader or unrestricted access to PostgreSQL system functions. Large objects and arbitrary server settings are outside preview coverage.
 
 ## SQL surface
 

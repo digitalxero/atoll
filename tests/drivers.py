@@ -55,6 +55,19 @@ def psql():
 
 
 def psycopg_checks():
+    for version, negotiated in (("3.0", 30000), ("3.2", 30002)):
+        for mode in ("direct", "postgres"):
+            with psycopg.connect(
+                "",
+                min_protocol_version=version,
+                max_protocol_version=version,
+                sslnegotiation=mode,
+                channel_binding="require",
+                connect_timeout=5,
+            ) as conn:
+                assert conn.pgconn.full_protocol_version == negotiated
+                assert conn.execute("SELECT 42").fetchone() == (42,)
+    print("libpq negotiated 3.0 and 3.2 with direct TLS and SSLRequest using SCRAM-PLUS")
     with psycopg.connect("", autocommit=True, connect_timeout=5) as con:
         con.execute("DROP TABLE IF EXISTS pgclient")
         con.execute("""CREATE TABLE pgclient (
