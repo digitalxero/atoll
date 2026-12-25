@@ -38,6 +38,7 @@ SUITES = (
     "pipeline",
     "fanout",
     "links",
+    "cli",
     "credentials",
     "identity",
     "observability",

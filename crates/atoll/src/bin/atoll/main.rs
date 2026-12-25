@@ -19,7 +19,7 @@ use futures::StreamExt;
 use serde_json::Value;
 use std::{
     fs,
-    io::{self, Read},
+    io::{self, Read, Write},
     net::IpAddr,
     path::{Path, PathBuf},
 };
@@ -238,8 +238,18 @@ fn client(home: &Path, admin: bool) -> Result<Client> {
         &fs::read(home.join("ca.pem"))?,
     )
 }
+// A consumer such as head may finish before us. Only handle EPIPE here,
+// never on a network request where the commit outcome can be unknown.
+fn output(mut text: String) -> io::Result<bool> {
+    text.push('\n');
+    match io::stdout().write_all(text.as_bytes()) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(false),
+        Err(e) => Err(e),
+    }
+}
 fn print(data: impl serde::Serialize) -> Result<()> {
-    println!("{}", serde_json::to_string_pretty(&data)?);
+    output(serde_json::to_string_pretty(&data)?)?;
     Ok(())
 }
 #[tokio::main(worker_threads = 4)]
@@ -253,10 +263,9 @@ async fn main() -> Result<()> {
         .init();
     let Options { home, command } = Options::parse();
     match command {
-        Command::Example { peers, port } => println!(
-            "{}",
-            toml::to_string_pretty(&Topology::local(peers, port)?)?
-        ),
+        Command::Example { peers, port } => {
+            output(toml::to_string_pretty(&Topology::local(peers, port)?)?)?;
+        }
         Command::Init {
             dir,
             peers,
@@ -272,10 +281,10 @@ async fn main() -> Result<()> {
             };
             let count = top.peers.len();
             atoll::config::provision_with_recovery(&dir, top, bind, &restore_manifest)?;
-            println!(
+            output(format!(
                 "Provisioned {count} peer(s) in {}. Keep ca.key offline and distribute each node directory separately.",
                 dir.display()
-            );
+            ))?;
         }
         Command::Run { dir, port, bind } => {
             if !dir.try_exists()? || dir.read_dir()?.next().is_none() {
@@ -308,10 +317,10 @@ async fn main() -> Result<()> {
                 }
                 Certificates::Resume => identity::install(&home, None)?,
             }
-            println!(
+            output(format!(
                 "TLS operation complete for peer {}",
                 Node::load(&home)?.node
-            );
+            ))?;
         }
         Command::Credential { role } => {
             let c = Credentials::load(&home)?;
@@ -327,13 +336,14 @@ async fn main() -> Result<()> {
                 value.len() == 64 && value.bytes().all(|c| c.is_ascii_hexdigit()),
                 "invalid credential format"
             );
-            println!("{value}");
+            output(value)?;
         }
         Command::RotateCredentials { resume } => {
             atoll::config::rotate_credentials(&home, resume)?;
-            println!(
+            output(
                 "Replaced local credentials. Distribute the new secrets and restart this peer."
-            );
+                    .into(),
+            )?;
         }
         Command::Status => print(client(&home, false)?.status().await?)?,
         Command::Tables => print(client(&home, false)?.tables().await?)?,
@@ -389,7 +399,9 @@ async fn main() -> Result<()> {
                 )
                 .await?;
             while let Some(event) = changes.next().await {
-                println!("{}", serde_json::to_string(&event?)?);
+                if !output(serde_json::to_string(&event?)?)? {
+                    break;
+                }
             }
         }
         Command::Backup { group } => print(client(&home, true)?.backup(&group).await?)?,

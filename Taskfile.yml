@@ -97,6 +97,7 @@ tasks:
       - '"{{.QA}}" tests/pipeline.py'
       - '"{{.QA}}" tests/fanout.py'
       - '"{{.QA}}" tests/links.py'
+      - '"{{.QA}}" tests/cli.py'
       - '"{{.QA}}" tests/credentials.py'
       - '"{{.QA}}" tests/identity.py'
       - '"{{.QA}}" tests/observability.py'
