@@ -33,7 +33,9 @@ def _events(response: http.client.HTTPResponse) -> Iterator[dict[str, Any]]:
     while True:
         raw = response.readline(_LIMIT + 1)
         if not raw:
-            raise ConnectionError("change stream closed, resume from the last applied cursor")
+            raise ConnectionError(
+                "change stream closed, resume from the last applied cursor"
+            )
         if len(raw) > _LIMIT or not raw.endswith(b"\n"):
             raise ValueError("incomplete or oversized event")
         # Atoll always emits one compact JSON data line per event.
@@ -46,7 +48,12 @@ def _events(response: http.client.HTTPResponse) -> Iterator[dict[str, Any]]:
 
 class Client:
     def __init__(
-        self, endpoint: str, token: str, ca_file: str | PathLike[str], *, timeout: float = 125
+        self,
+        endpoint: str,
+        token: str,
+        ca_file: str | PathLike[str],
+        *,
+        timeout: float = 125,
     ):
         url = urlsplit(endpoint)
         if (
@@ -86,14 +93,20 @@ class Client:
             self._host, self._port, timeout=self._timeout, context=self._tls
         )
         try:
-            conn.request("GET" if data is None else "POST", "/v1/" + path, payload, headers)
+            conn.request(
+                "GET" if data is None else "POST", "/v1/" + path, payload, headers
+            )
             with conn.getresponse() as response:
                 if response.status // 100 != 2:
                     try:
                         fault = json.loads(response.read(65536))
-                        raise AtollError(fault["code"], fault["message"], response.status)
+                        raise AtollError(
+                            fault["code"], fault["message"], response.status
+                        )
                     except (ValueError, KeyError, TypeError):
-                        raise AtollError("08006", f"HTTP {response.status}", response.status) from None
+                        raise AtollError(
+                            "08006", f"HTTP {response.status}", response.status
+                        ) from None
                 yield response
         finally:
             conn.close()
@@ -114,17 +127,32 @@ class Client:
     def sql(self, sql: str, params: Sequence[Any] = ()) -> dict[str, Any]:
         return self._json("sql", {"sql": sql, "params": params})
 
-    def scan(self, table: str, filters: Row | None = None, limit: int = 1000) -> dict[str, Any]:
-        return self._json("scan", {"table": table, "filter": filters or {}, "limit": limit})
+    def scan(
+        self, table: str, filters: Row | None = None, limit: int = 1000
+    ) -> dict[str, Any]:
+        return self._json(
+            "scan", {"table": table, "filter": filters or {}, "limit": limit}
+        )
 
     def write(
-        self, table: str, mode: Mode, rows: Sequence[Row], *,
-        request_id: UUID | str | None = None, expect: int | None = None
+        self,
+        table: str,
+        mode: Mode,
+        rows: Sequence[Row],
+        *,
+        request_id: UUID | str | None = None,
+        expect: int | None = None,
     ) -> dict[str, Any]:
-        return self._json("write", {
-            "table": table, "mode": mode, "rows": rows,
-            "request_id": str(uuid4() if request_id is None else request_id), "expect": expect,
-        })
+        return self._json(
+            "write",
+            {
+                "table": table,
+                "mode": mode,
+                "rows": rows,
+                "request_id": str(uuid4() if request_id is None else request_id),
+                "expect": expect,
+            },
+        )
 
     def pipeline(self, writes: Sequence[Row]) -> list[dict[str, Any]]:
         """Independent results in submission order. Supply a request_id per write."""
@@ -136,13 +164,20 @@ class Client:
         return results
 
     def transaction(
-        self, batches: Sequence[Row], *, request_id: UUID | str | None = None,
-        expect: int | None = None
+        self,
+        batches: Sequence[Row],
+        *,
+        request_id: UUID | str | None = None,
+        expect: int | None = None,
     ) -> dict[str, Any]:
-        return self._json("transaction", {
-            "batches": batches, "request_id": str(uuid4() if request_id is None else request_id),
-            "expect": expect,
-        })
+        return self._json(
+            "transaction",
+            {
+                "batches": batches,
+                "request_id": str(uuid4() if request_id is None else request_id),
+                "expect": expect,
+            },
+        )
 
     @contextmanager
     def changes(
@@ -153,7 +188,11 @@ class Client:
             raise ValueError("invalid table")
         if cursor is not None and snapshot:
             raise ValueError("snapshot and cursor are mutually exclusive")
-        query = {"cursor": cursor} if cursor is not None else {"snapshot": str(snapshot).lower()}
+        query = (
+            {"cursor": cursor}
+            if cursor is not None
+            else {"snapshot": str(snapshot).lower()}
+        )
         with self._request("changes/" + table + "?" + urlencode(query)) as response:
             if response.headers.get_content_type() != "text/event-stream":
                 raise ConnectionError("expected a change stream")

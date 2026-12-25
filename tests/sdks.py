@@ -1,10 +1,11 @@
 """Run selected SDKs against a local test peer without tokens on command lines."""
+
 import argparse
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tomllib
+from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 commands = {

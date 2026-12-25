@@ -1,11 +1,11 @@
 """Disposable real Atoll processes. No global services or fixed ports."""
+
 from __future__ import annotations
 
 import contextlib
 import http.client
 import json
 import os
-from pathlib import Path
 import random
 import socket
 import ssl
@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import time
 import tomllib
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = Path(os.environ.get("ATOLL_BIN", ROOT / "target/debug/atoll")).resolve()
@@ -49,7 +50,11 @@ def eventually(check, timeout=20):
 
 def cli(*args, check=True):
     return subprocess.run(
-        [str(BINARY), *map(str, args)], text=True, capture_output=True, timeout=40, check=check,
+        [str(BINARY), *map(str, args)],
+        text=True,
+        capture_output=True,
+        timeout=40,
+        check=check,
         env={k: v for k, v in os.environ.items() if k != "ATOLL_HOME"},
     )
 
@@ -62,7 +67,7 @@ class Cluster:
         self.root = Path(self._temp.name)
         self.data = self.root / "cluster"
         self.port = reserve(count)
-        self.ids = range(1, count+1)
+        self.ids = range(1, count + 1)
         self.processes = {}
         spec = cli("example", "--port", self.port, "--peers", count).stdout
         path = self.root / "spec.toml"
@@ -70,9 +75,11 @@ class Cluster:
         cli("init", "--spec", path, "--dir", self.data)
         for i in self.ids:
             config = self.home(i) / "node.toml"
-            config.write_text(config.read_text()
+            config.write_text(
+                config.read_text()
                 .replace("request_timeout_ms = 10000", "request_timeout_ms = 2500")
-                .replace("tick_ms = 100", "tick_ms = 40"))
+                .replace("tick_ms = 100", "tick_ms = 40")
+            )
 
     def home(self, i):
         return self.data / f"node-{i}"
@@ -81,25 +88,42 @@ class Cluster:
         return tomllib.loads((self.home(i) / "client.toml").read_text())
 
     def pg_env(self, i, reader=False):
-        return {**os.environ, "ATOLL_HOME": str(self.home(i)), "PGHOST": "127.0.0.1",
-                "PGPORT": str(self.port + 100*(i-1)), "PGDATABASE": "atoll",
-                "PGUSER": "reader" if reader else "atoll", "PGSSLMODE": "verify-full",
-                "PGSSLROOTCERT": str(self.home(i)/"ca.pem"),
-                "PGPASSWORD": self.auth(i)["pg_reader_password" if reader else "pg_password"]}
+        return {
+            **os.environ,
+            "ATOLL_HOME": str(self.home(i)),
+            "PGHOST": "127.0.0.1",
+            "PGPORT": str(self.port + 100 * (i - 1)),
+            "PGDATABASE": "atoll",
+            "PGUSER": "reader" if reader else "atoll",
+            "PGSSLMODE": "verify-full",
+            "PGSSLROOTCERT": str(self.home(i) / "ca.pem"),
+            "PGPASSWORD": self.auth(i)[
+                "pg_reader_password" if reader else "pg_password"
+            ],
+        }
 
     def start(self, i, binary=BINARY):
         assert i not in self.processes
         with (self.root / f"{i}.log").open("ab") as log:
             self.processes[i] = subprocess.Popen(
                 [str(binary), "--home", str(self.home(i)), "serve"],
-                stdout=log, stderr=subprocess.STDOUT,
-                env={**{k:v for k,v in os.environ.items() if not k.startswith("OTEL_")}, **self.env},
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                env={
+                    **{
+                        k: v for k, v in os.environ.items() if not k.startswith("OTEL_")
+                    },
+                    **self.env,
+                },
             )
 
     def alive(self, i):
         status = self.processes[i].poll()
         if status is not None:
-            raise RuntimeError(f"node {i} exited with {status}\n" + (self.root / f"{i}.log").read_text()[-1500:])
+            raise RuntimeError(
+                f"node {i} exited with {status}\n"
+                + (self.root / f"{i}.log").read_text()[-1500:]
+            )
 
     def stop(self, i, *, kill=False):
         process = self.processes.pop(i)
@@ -111,7 +135,10 @@ class Cluster:
             process.wait()
             raise
         if code != (-9 if kill else 0):
-            raise RuntimeError(f"node {i} returned {code}\n" + (self.root / f"{i}.log").read_text()[-1500:])
+            raise RuntimeError(
+                f"node {i} returned {code}\n"
+                + (self.root / f"{i}.log").read_text()[-1500:]
+            )
 
     def start_all(self):
         for i in self.ids:
@@ -120,10 +147,14 @@ class Cluster:
 
     def wait_ready(self, timeout=20):
         for i in self.ids:
-            def ready():
+
+            def ready(i=i):
                 self.alive(i)
-                return self.request(i, "/health/ready", role=None, expected=None)[0] == 200
-            eventually(ready,timeout)
+                return (
+                    self.request(i, "/health/ready", role=None, expected=None)[0] == 200
+                )
+
+            eventually(ready, timeout)
 
     def stop_all(self):
         errors = []
@@ -135,22 +166,47 @@ class Cluster:
         if errors:
             raise errors[0]
 
-    def request(self, i, path, body=None, *, role="admin", expected=200, token=None,
-                headers=None, source=None, timeout=7):
-        context = ssl.create_default_context(cafile=self.home(i)/"ca.pem")
-        port = self.port + 100*(i-1) + 11
-        conn = http.client.HTTPSConnection("127.0.0.1", port, timeout=timeout, context=context,
-                                          source_address=(source, 0) if source else None)
+    def request(
+        self,
+        i,
+        path,
+        body=None,
+        *,
+        role="admin",
+        expected=200,
+        token=None,
+        headers=None,
+        source=None,
+        timeout=7,
+    ):
+        context = ssl.create_default_context(cafile=self.home(i) / "ca.pem")
+        port = self.port + 100 * (i - 1) + 11
+        conn = http.client.HTTPSConnection(
+            "127.0.0.1",
+            port,
+            timeout=timeout,
+            context=context,
+            source_address=(source, 0) if source else None,
+        )
         try:
             extra = dict(headers or {})
             if role:
                 extra["Authorization"] = "Bearer " + (token or self.auth(i)[role])
             if body is not None:
                 extra["Content-Type"] = "application/json"
-            conn.request("GET" if body is None else "POST", path, None if body is None else json.dumps(body), extra)
+            conn.request(
+                "GET" if body is None else "POST",
+                path,
+                None if body is None else json.dumps(body),
+                extra,
+            )
             with conn.getresponse() as response:
                 data = response.read()
-                decoded = json.loads(data) if response.headers.get_content_type() == "application/json" else data
+                decoded = (
+                    json.loads(data)
+                    if response.headers.get_content_type() == "application/json"
+                    else data
+                )
                 if expected is None:
                     return response.status, decoded
                 assert response.status == expected, (path, response.status, decoded)
