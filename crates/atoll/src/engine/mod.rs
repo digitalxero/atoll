@@ -228,8 +228,18 @@ impl Database {
         }
         let mut group = None;
         let mut checked = BTreeMap::new();
-        let batches = match &tx.action {
+        let batches: &[Batch] = match &tx.action {
             Action::Apply(batches) => batches,
+            Action::InsertIfSchema { schema, batch } => {
+                if batch.mode != Mode::Insert
+                    || self.layout.schemas.contains_key(&batch.table)
+                    || self.schema(&batch.table).await?.as_ref() != schema.as_ref()
+                {
+                    return Err(Fault::conflict());
+                }
+                checked.insert(batch.table.clone(), schema.clone());
+                std::slice::from_ref(batch)
+            }
             Action::Schema {
                 create,
                 drop,

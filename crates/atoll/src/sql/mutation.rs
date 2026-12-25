@@ -240,6 +240,7 @@ impl Mutation {
 struct Modification {
     group: u64,
     revision: Option<u64>,
+    plain_insert: bool,
     mode: Mode,
     rows: Vec<Arc<Row>>,
     output: Vec<Arc<Row>>,
@@ -263,13 +264,11 @@ impl Session {
             keys.push(table.key(row)?);
         }
         let group = group.ok_or_else(|| Fault::invalid("no input rows"))?;
-        if self.pending.is_none()
-            && conflict.is_none()
-            && self.db.layout.schemas.contains_key(&table.name)
-        {
+        if self.pending.is_none() && conflict.is_none() {
             return Ok(Modification {
                 group,
                 revision: None,
+                plain_insert: true,
                 mode: Mode::Insert,
                 output: incoming.clone(),
                 rows: incoming,
@@ -344,13 +343,23 @@ impl Session {
         Ok(Modification {
             group,
             revision: Some(revision),
+            plain_insert: conflict.is_none(),
             mode,
             output: rows.clone(),
             rows,
         })
     }
-    async fn stage(&mut self, t: &Table, change: Modification) -> Result<u64> {
+    async fn stage(&mut self, t: &Arc<Table>, change: Modification) -> Result<u64> {
         let n = change.rows.len();
+        if let Some(tx) = self.pending.as_mut() {
+            // Even ON CONFLICT DO NOTHING with zero affected rows made a
+            // decision based on existing keys. Keep that read dependency.
+            let first = tx.observed.is_empty();
+            tx.observe(change.group, change.revision.ok_or_else(Fault::internal)?)?;
+            if first && change.plain_insert {
+                tx.only_insert = Some(t.clone());
+            }
+        }
         if n == 0 {
             return Ok(0);
         }
@@ -363,7 +372,6 @@ impl Session {
             rows: change.rows,
         };
         if let Some(tx) = self.pending.as_mut() {
-            tx.observe(change.group, change.revision.ok_or_else(Fault::internal)?)?;
             if tx.observed.len() != 1 {
                 return Err(cross_group());
             }
@@ -379,10 +387,14 @@ impl Session {
             tx.bytes += bytes;
             tx.batches.push(batch);
         } else {
-            let tx = Transaction {
-                id: Uuid::new_v4(),
-                expect: change.revision,
-                action: Action::Apply(vec![batch]),
+            let tx = if change.plain_insert {
+                self.insert_transaction(t.clone(), batch)
+            } else {
+                Transaction {
+                    id: Uuid::new_v4(),
+                    expect: change.revision,
+                    action: Action::Apply(vec![batch]),
+                }
             };
             let receipt = self.db.commit(tx).await?;
             if receipt.group != change.group || receipt.affected != n as u64 {
@@ -444,6 +456,7 @@ impl Session {
                         let changes = changes.get_or_insert_with(|| Modification {
                             group: part.group,
                             revision: Some(part.revision),
+                            plain_insert: false,
                             mode,
                             rows: vec![],
                             output: vec![],

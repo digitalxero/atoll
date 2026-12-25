@@ -177,6 +177,9 @@ pub enum Signal {
 #[derive(Default, Clone)]
 struct Pending {
     observed: Cursor,
+    /// Set only while the sole observation is a plain insert's key lookup.
+    /// Any additional read or mutation needs the group revision again.
+    only_insert: Option<Arc<Table>>,
     batches: Vec<Batch>,
     create: BTreeMap<String, Arc<Table>>,
     drop: BTreeSet<String>,
@@ -189,6 +192,7 @@ impl Pending {
         !self.batches.is_empty() || !self.create.is_empty() || !self.drop.is_empty()
     }
     fn observe(&mut self, group: u64, revision: u64) -> Result<()> {
+        self.only_insert = None;
         if self
             .observed
             .insert(group, revision)
@@ -296,7 +300,7 @@ impl Session {
             self.rollback();
             return Ok(());
         }
-        let Some(pending) = self.pending.take() else {
+        let Some(mut pending) = self.pending.take() else {
             return Ok(());
         };
         self.savepoints.clear();
@@ -309,23 +313,32 @@ impl Session {
                 .observed
                 .first_key_value()
                 .ok_or_else(Fault::internal)?;
-            let action = if pending.create.is_empty() && pending.drop.is_empty() {
-                Action::Apply(pending.batches)
+            let tx = if let Some(schema) = pending.only_insert
+                && pending.batches.len() == 1
+                && pending.drop.is_empty()
+                && pending.create.is_empty()
+            {
+                let batch = pending.batches.pop().ok_or_else(Fault::internal)?;
+                self.insert_transaction(schema, batch)
             } else {
-                Action::Schema {
-                    create: pending
-                        .create
-                        .into_values()
-                        .map(Arc::unwrap_or_clone)
-                        .collect(),
-                    drop: pending.drop.into_iter().collect(),
-                    batches: pending.batches,
+                let action = if pending.create.is_empty() && pending.drop.is_empty() {
+                    Action::Apply(pending.batches)
+                } else {
+                    Action::Schema {
+                        create: pending
+                            .create
+                            .into_values()
+                            .map(Arc::unwrap_or_clone)
+                            .collect(),
+                        drop: pending.drop.into_iter().collect(),
+                        batches: pending.batches,
+                    }
+                };
+                Transaction {
+                    id: Uuid::new_v4(),
+                    expect: Some(revision),
+                    action,
                 }
-            };
-            let tx = Transaction {
-                id: Uuid::new_v4(),
-                expect: Some(revision),
-                action,
             };
             if let Err(error) = self.commit_group(group, tx).await {
                 self.rollback();
@@ -335,6 +348,20 @@ impl Session {
         self.original = None;
         self.signals.extend(pending.signals);
         Ok(())
+    }
+    fn insert_transaction(&self, schema: Arc<Table>, batch: Batch) -> Transaction {
+        // The state machine checks every primary key atomically at apply
+        // time. An unrelated row change cannot invalidate a plain insert.
+        // SQL-created tables can additionally be dropped and rebound.
+        if self.db.layout.schemas.contains_key(&schema.name) {
+            Transaction::write(vec![batch])
+        } else {
+            Transaction {
+                id: Uuid::new_v4(),
+                expect: None,
+                action: Action::InsertIfSchema { schema, batch },
+            }
+        }
     }
     async fn commit_group(&self, group: u64, tx: Transaction) -> Result<()> {
         if self.db.validate(&tx).await? != group {

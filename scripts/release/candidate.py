@@ -39,6 +39,7 @@ SUITES = (
     "fanout",
     "links",
     "cli",
+    "sql_inserts",
     "credentials",
     "identity",
     "observability",

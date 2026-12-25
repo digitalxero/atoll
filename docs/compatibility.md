@@ -56,6 +56,7 @@ Size functions report **logical bytes on this peer**. `pg_table_size` counts com
 
 - Create and drop tables with an explicit primary key, constant defaults and nullability constraints. The primary key is the only uniqueness constraint. Protected topology tables have fixed schemas.
 - Insert values, update, delete, use supported primary-key conflict actions and return affected rows with `RETURNING`.
+- One plain insert can commit alongside other inserts on different keys in simple, extended and prepared execution. Duplicate keys reject the whole statement. A read, conflict clause or additional mutation in the transaction retains the optimistic revision check.
 - Select with predicates, order, limit, offset, aggregation, grouping, supported subqueries, derived tables, set operations and inner, cross or left joins. Supported window functions include `row_number`, `rank` and `dense_rank`.
 - Begin, commit, roll back and use savepoints. A write transaction must observe and mutate a single placement group and shard. A group revision change can fail an optimistic transaction with `40001`. Retry the **entire** transaction after rereading inputs.
 - Text, boolean, smallint, integer, bigint, real, double precision, numeric, UUID, JSONB, bytea, date, timestamp, timestamptz, text arrays and smallint arrays are supported with bounded representations. Numeric precision, collations, time zones and type coercion can differ from PostgreSQL.

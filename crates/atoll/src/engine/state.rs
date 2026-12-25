@@ -43,6 +43,12 @@ pub enum Action {
         drop: Vec<String>,
         batches: Vec<Batch>,
     },
+    /// A plain SQL insert into a table created with DDL. The key must be
+    /// absent and the definition must still match the bound statement.
+    InsertIfSchema {
+        schema: Arc<Table>,
+        batch: Batch,
+    },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Transaction {
@@ -276,6 +282,15 @@ impl Machine {
         changes: &mut Vec<Batch>,
     ) -> Result<u64> {
         match action {
+            Action::InsertIfSchema { schema, batch } => {
+                if group != 1
+                    || batch.mode != Mode::Insert
+                    || self.dynamic.get(&batch.table) != Some(&schema)
+                {
+                    return Err(Fault::conflict());
+                }
+                self.execute(layout, group, _index, Action::Apply(vec![batch]), changes)
+            }
             Action::Schema {
                 create,
                 drop,
@@ -472,6 +487,51 @@ mod tests {
     use super::*;
     use crate::config::Topology;
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn insert_rechecks_bound_schema_when_the_raft_entry_applies() {
+        let layout = Layout::build(&Topology::local(1, 7432).unwrap()).unwrap();
+        let mut schema = (*layout.schemas["orders"]).clone();
+        schema.name = "shipments".into();
+        schema.exclude.clear();
+        let row = schema
+            .json_row(
+                &serde_json::json!({"customer_id":"blue","id":1,"status":"sent"}),
+                false,
+            )
+            .unwrap();
+        let mut replacement = schema.clone();
+        let index = replacement.index("status").unwrap();
+        replacement.columns[index].name = "recipient".into();
+        replacement.validate().unwrap();
+        let mut machine = Machine::default();
+        let batch = Batch {
+            table: schema.name.clone(),
+            mode: Mode::Insert,
+            rows: vec![Arc::new(row)],
+        };
+        let schema = Arc::new(schema);
+        let action = Action::InsertIfSchema {
+            schema: schema.clone(),
+            batch,
+        };
+        let encoded = postcard::to_stdvec(&action).unwrap();
+        let mut changes = vec![];
+        machine
+            .dynamic
+            .insert(schema.name.clone(), Arc::new(replacement));
+        let replay = postcard::from_bytes(&encoded).unwrap();
+        let error = machine
+            .execute(&layout, 1, 5, replay, &mut changes)
+            .unwrap_err();
+        assert_eq!(error.code, "40001");
+        assert!(changes.is_empty() && machine.tables.is_empty());
+        machine.dynamic.insert(schema.name.clone(), schema);
+        assert_eq!(machine.execute(&layout, 1, 6, action, &mut changes), Ok(1));
+        assert_eq!(machine.count(), 1);
+        assert_eq!(changes.len(), 1);
+    }
+
     #[test]
     fn single_row_path_matches_staged_mutations() {
         let layout = Layout::build(&Topology::local(3, 7432).unwrap()).unwrap();

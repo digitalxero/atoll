@@ -15,7 +15,9 @@ Every voter runs a single owner for its state machine. Requests and results move
 
 A group read uses Raft ReadIndex and waits for local application of the committed prefix. Losing quorum stops authoritative service for that group. An isolated voter cannot accept local writes to merge later. Leader election and recovery take time. An interrupted request can have an unknown outcome. Use [request IDs](./protocol.md) for bounded retries.
 
-A transaction belongs to one group. Within that group the full mutation is validated before the data changes. SQL transactions use optimistic revision checks. Two transactions touching different rows in the same group can conflict. Group revisions are independent and can have gaps.
+A transaction belongs to one group. Within that group the full mutation is validated before the data changes. For a single plain SQL insert, voters check primary keys when the replicated entry applies. SQL-created tables also require the bound table definition to match. Concurrent inserts of distinct keys can both commit. If a key already exists, the whole insert fails with `23505`.
+
+Transactions that read data, use conflict clauses or stage multiple changes use optimistic group revision checks. Two such transactions touching different rows in the same group can conflict. Retry the entire transaction on `40001`. Group revisions are independent and can have gaps.
 
 Multi-group reads combine per-group results. They do not offer a cluster-wide atomic snapshot. A read touching an unavailable group can fail even when other groups are healthy. Use equality predicates on the placement and shard keys to narrow a scan. An excluded group is absent from this peer's results. This also affects joins, aggregates and counts.
 
