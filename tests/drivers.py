@@ -42,6 +42,7 @@ def psql():
         (r"\d orders", "orders_pkey"),
         (r"\l", "atoll"),
         (r"\du", "reader"),
+        (r"\du+", "atoll"),
     ]:
         result = run(command)
         assert result.returncode == 0 and expected in result.stdout, (

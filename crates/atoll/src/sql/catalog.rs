@@ -66,6 +66,17 @@ pub(super) fn schema(name: &str) -> Option<Table> {
             ("relreplident", Text),
             ("relpartbound", Text),
         ],
+        // Built-in roles are independent. This read-only relation stays
+        // empty until role membership is supported.
+        "pg_auth_members" => &[
+            ("oid", Integer),
+            ("roleid", Integer),
+            ("member", Integer),
+            ("grantor", Integer),
+            ("admin_option", Boolean),
+            ("inherit_option", Boolean),
+            ("set_option", Boolean),
+        ],
         "pg_roles" => &[
             ("oid", Integer),
             ("rolname", Text),

@@ -40,9 +40,79 @@ pub(super) struct Select {
 struct Source {
     derived: Option<Box<Select>>,
     table: Arc<Table>,
-    outer: bool,
+    join: Join,
+}
+
+/// Ordinary and correlated SELECTs use the same join predicates, null
+/// extension and result accounting. Inputs have already passed placement.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Join {
+    extend: Option<usize>,
     condition: Option<Term>,
 }
+
+impl Join {
+    pub(super) fn bind(b: &mut Binder, op: &JoinOperator, width: usize) -> Result<Self> {
+        let (extend, constraint) = match op {
+            JoinOperator::Inner(c) | JoinOperator::Join(c) | JoinOperator::CrossJoin(c) => {
+                (None, c)
+            }
+            JoinOperator::Left(c) | JoinOperator::LeftOuter(c) => (Some(width), c),
+            _ => return Err(Fault::unsupported("join type")),
+        };
+        let condition = match constraint {
+            JoinConstraint::None => None,
+            JoinConstraint::On(e) => b.predicate(Some(e))?,
+            _ => return Err(Fault::unsupported("use JOIN ... ON")),
+        };
+        Ok(Self { extend, condition })
+    }
+
+    pub(super) fn apply(
+        &self,
+        ctx: &Eval<'_>,
+        left: Vec<Arc<Row>>,
+        right: &[Arc<Row>],
+        limit: usize,
+    ) -> Result<Vec<Arc<Row>>> {
+        if left.len().saturating_mul(right.len()) > limit {
+            return Err(Fault::too_large());
+        }
+        let mut joined = Vec::new();
+        let mut bytes = 0;
+        let mut append = |row: Row| -> Result<()> {
+            bytes += row
+                .iter()
+                .map(|v| v.as_ref().map_or(4, |s| s.len() + 4))
+                .sum::<usize>();
+            if bytes > MAX_RESULT {
+                return Err(Fault::too_large());
+            }
+            joined.push(Arc::new(row));
+            Ok(())
+        };
+        for row in left {
+            let mut found = false;
+            for other in right {
+                let pair = row.iter().chain(other.iter()).cloned().collect::<Row>();
+                if let Some(condition) = &self.condition
+                    && !condition.test(ctx, &pair)?
+                {
+                    continue;
+                }
+                append(pair)?;
+                found = true;
+            }
+            if !found && let Some(width) = self.extend {
+                let mut unmatched = row.as_ref().clone();
+                unmatched.resize(unmatched.len() + width, None);
+                append(unmatched)?;
+            }
+        }
+        Ok(joined)
+    }
+}
+
 struct Order {
     value: Term,
     ascending: bool,
@@ -138,8 +208,7 @@ async fn source(
     Ok(Source {
         table,
         derived,
-        outer: false,
-        condition: None,
+        join: Join::default(),
     })
 }
 
@@ -293,20 +362,7 @@ impl Select {
                     sources.push(source(session, b, &from.relation, &mut aliases).await?);
                     for join in &from.joins {
                         let mut input = source(session, b, &join.relation, &mut aliases).await?;
-                        let (outer, condition) = match &join.join_operator {
-                            JoinOperator::Inner(c)
-                            | JoinOperator::Join(c)
-                            | JoinOperator::CrossJoin(c) => (false, c),
-                            JoinOperator::Left(c) | JoinOperator::LeftOuter(c) => (true, c),
-                            _ => return Err(Fault::unsupported("join type")),
-                        };
-                        let condition = match condition {
-                            JoinConstraint::None => None,
-                            JoinConstraint::On(e) => b.predicate(Some(e))?,
-                            _ => return Err(Fault::unsupported("use JOIN ... ON")),
-                        };
-                        input.outer = outer;
-                        input.condition = condition;
+                        input.join = Join::bind(b, &join.join_operator, input.table.columns.len())?;
                         sources.push(input);
                     }
                 }
@@ -648,37 +704,7 @@ impl Session {
                 rows = right;
                 continue;
             }
-            if rows.len().saturating_mul(right.len()) > 2_000_000 {
-                return Err(Fault::too_large());
-            }
-            let mut joined = vec![];
-            let mut bytes = 0;
-            for left in rows {
-                let mut found = false;
-                for other in &right {
-                    let row = left.iter().chain(other.iter()).cloned().collect::<Row>();
-                    if let Some(condition) = &source.condition
-                        && !condition.test(ctx, &row)?
-                    {
-                        continue;
-                    }
-                    bytes += row
-                        .iter()
-                        .map(|v| v.as_ref().map_or(1, |s| s.len() + 1))
-                        .sum::<usize>();
-                    if bytes > MAX_RESULT {
-                        return Err(Fault::too_large());
-                    }
-                    joined.push(Arc::new(row));
-                    found = true;
-                }
-                if !found && source.outer {
-                    let mut row = left.as_ref().clone();
-                    row.resize(row.len() + source.table.columns.len(), None);
-                    joined.push(Arc::new(row));
-                }
-            }
-            rows = joined;
+            rows = source.join.apply(ctx, rows, &right, 2_000_000)?;
         }
         if let Some(combined) = &plan.set {
             let l = Box::pin(self.query_inner(&combined.left, ctx, fields, observations))

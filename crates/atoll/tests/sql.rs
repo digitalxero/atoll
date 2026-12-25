@@ -42,6 +42,41 @@ async fn typed_plans_optimistic_transactions_and_relational_operators() {
     let mut s = Session::new(db.clone(), Role::Writer, 1, "atoll");
     let mut s2 = Session::new(db.clone(), Role::Writer, 2, "atoll");
     let mut reader = Session::new(db.clone(), Role::Reader, 3, "atoll");
+    // psql 15 includes memberships via a correlated JOIN. Newer clients
+    // query the same catalog separately from the role listing.
+    let roles = execute(
+        &mut reader,
+        "SELECT r.rolname,
+             ARRAY(SELECT b.rolname FROM pg_catalog.pg_auth_members m
+                   JOIN pg_catalog.pg_roles b ON m.roleid = b.oid WHERE m.member = r.oid),
+             pg_catalog.shobj_description(r.oid, 'pg_authid')
+         FROM pg_catalog.pg_roles r ORDER BY 1",
+        &[],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        roles.rows,
+        ["atoll", "reader"].map(|name| vec![Some(name.into()), Some("[]".into()), None])
+    );
+    let joined = execute(
+        &mut reader,
+        "SELECT r.rolname,
+            (SELECT b.rolname FROM pg_roles a JOIN pg_roles b ON b.oid = a.oid WHERE a.oid = r.oid),
+            (SELECT count(*) FROM pg_roles a LEFT JOIN pg_auth_members m ON m.roleid = a.oid
+             WHERE a.oid = r.oid AND m.member IS NULL)
+         FROM pg_roles r ORDER BY 1",
+        &[],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        joined.rows,
+        [
+            data(&["atoll", "atoll", "1"]),
+            data(&["reader", "reader", "1"])
+        ]
+    );
     let ranked = execute(
         &mut s,
         "SELECT team,score,pos,ranking,compact FROM (

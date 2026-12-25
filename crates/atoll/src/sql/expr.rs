@@ -514,7 +514,11 @@ fn builtin(name: &str, args: &[Cell], ctx: &Eval<'_>) -> Result<Cell> {
                 .flatten(),
             _ => None,
         },
-        "pg_get_statisticsobjdef_columns" => None,
+        // Comments on shared objects, relations and columns are absent.
+        "pg_get_statisticsobjdef_columns"
+        | "shobj_description"
+        | "obj_description"
+        | "col_description" => None,
         "pg_encoding_to_char" => match first() {
             Some("6") => Some("UTF8".into()),
             _ => None,
@@ -1204,6 +1208,18 @@ impl Binder {
                 } else {
                     Boolean
                 }
+            }
+            ("shobj_description", 2) | ("obj_description", 1 | 2) | ("col_description", 2) => {
+                args.push(self.bind(values[0], Some(Integer))?);
+                if let Some(object) = values.get(1) {
+                    let kind = if name == "col_description" {
+                        Integer
+                    } else {
+                        Text
+                    };
+                    args.push(self.bind(object, Some(kind))?);
+                }
+                Text
             }
             ("pg_get_indexdef", 1 | 3)
             | ("pg_get_constraintdef", 1 | 2)

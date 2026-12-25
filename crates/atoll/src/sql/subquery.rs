@@ -4,11 +4,11 @@ use super::{
     Eval, Session, Term,
     expr::{Binder, Op},
     name,
-    query::source_name,
+    query::{Join, source_name},
 };
 use crate::{
     error::{Fault, Result},
-    schema::{Cell, Kind, MAX_RESULT, Row},
+    schema::{Cell, Kind},
 };
 use sqlparser::ast::{
     Expr, GroupByExpr, Query, SelectItem, SetExpr, visit_expressions, visit_relations,
@@ -60,7 +60,7 @@ pub(super) struct Nested {
 }
 #[derive(Clone, Debug, PartialEq)]
 enum Source {
-    Table(String),
+    Table(String, Join),
     Series(Term, Term),
 }
 impl Binder {
@@ -100,17 +100,15 @@ impl Binder {
             || s.into.is_some()
             || s.having.is_some()
             || !matches!(&s.group_by,GroupByExpr::Expressions(exprs,mods) if exprs.is_empty()&&mods.is_empty())
-            || s.from.len() > 4
+            || s.from.iter().map(|src| 1 + src.joins.len()).sum::<usize>() > 4
         {
             return Err(invalid());
         }
         let outer = self.outer;
         self.outer = self.columns.len();
         let mut relations = Vec::new();
+        let mut aliases = BTreeSet::new();
         for source in &s.from {
-            if !source.joins.is_empty() {
-                return Err(invalid());
-            }
             use sqlparser::ast::{FunctionArg, FunctionArgExpr, TableFactor};
             if let TableFactor::Table {
                 name: n,
@@ -131,6 +129,9 @@ impl Binder {
                     .as_ref()
                     .map(|a| super::ident(&a.name))
                     .unwrap_or_else(|| "generate_series".into());
+                if !source.joins.is_empty() || !aliases.insert(alias.clone()) {
+                    return Err(invalid());
+                }
                 relations.push(Source::Series(
                     self.bind(start, Some(Kind::Integer))?,
                     self.bind(end, Some(Kind::Integer))?,
@@ -144,10 +145,24 @@ impl Binder {
                 ));
                 continue;
             }
-            let (n, alias) = source_name(&source.relation)?;
-            let table = self.known.get(&n).cloned().ok_or_else(invalid)?;
-            self.add(&table, &alias);
-            relations.push(Source::Table(n));
+            let first = std::iter::once((&source.relation, None));
+            let joined = source
+                .joins
+                .iter()
+                .map(|j| (&j.relation, Some(&j.join_operator)));
+            for (factor, op) in first.chain(joined) {
+                let (n, alias) = source_name(factor)?;
+                if !aliases.insert(alias.clone()) {
+                    return Err(Fault::new("42712", "duplicate source alias"));
+                }
+                let table = self.known.get(&n).cloned().ok_or_else(invalid)?;
+                self.add(&table, &alias);
+                let join = match op {
+                    Some(op) => Join::bind(self, op, table.columns.len())?,
+                    None => Join::default(),
+                };
+                relations.push(Source::Table(n, join));
+            }
         }
         let predicate = self.predicate(s.selection.as_ref())?;
         let projection = if negate.is_some() && left.is_none() {
@@ -189,8 +204,10 @@ impl Nested {
         let mut candidates = vec![Arc::new(outer.to_vec())];
         for relation in &self.relations {
             let series;
-            let rows = match relation {
-                Source::Table(name) => ctx.relations.get(name).ok_or_else(Fault::internal)?,
+            let (rows, join) = match relation {
+                Source::Table(name, join) => {
+                    (ctx.relations.get(name).ok_or_else(Fault::internal)?, join)
+                }
                 Source::Series(a, b) => {
                     let value = |t: &Term| {
                         t.eval(ctx, outer, None)?
@@ -210,28 +227,10 @@ impl Nested {
                     series = (a..=b)
                         .map(|n| Arc::new(vec![Some(n.to_string())]))
                         .collect::<Vec<_>>();
-                    &series
+                    (&series, &Join::default())
                 }
             };
-            if candidates.len().saturating_mul(rows.len()) > 65_536 {
-                return Err(Fault::too_large());
-            }
-            let mut joined = Vec::<Arc<Row>>::new();
-            let mut size = 0;
-            for row in candidates {
-                for other in rows {
-                    let pair = row.iter().chain(other.iter()).cloned().collect::<Row>();
-                    size += pair
-                        .iter()
-                        .map(|v| v.as_ref().map_or(4, |s| s.len() + 4))
-                        .sum::<usize>();
-                    if size > MAX_RESULT {
-                        return Err(Fault::too_large());
-                    }
-                    joined.push(Arc::new(pair));
-                }
-            }
-            candidates = joined;
+            candidates = join.apply(ctx, candidates, rows, 65_536)?;
         }
         let mut matched = Vec::new();
         for row in candidates {
