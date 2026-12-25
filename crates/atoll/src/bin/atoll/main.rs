@@ -1,0 +1,273 @@
+#![forbid(unsafe_code)]
+mod bench;
+
+use anyhow::{Context, Result, ensure};
+use atoll::{
+    config::{Credentials, Node, Topology, provision},
+    service,
+};
+use atoll_client::{Client, Mode};
+use clap::{Parser, Subcommand, ValueEnum};
+use futures::StreamExt;
+use serde_json::Value;
+use std::{
+    fs,
+    io::{self, Read},
+    net::IpAddr,
+    path::{Path, PathBuf},
+};
+use tracing_subscriber::EnvFilter;
+use uuid::Uuid;
+
+#[derive(Parser)]
+#[command(
+    name = "atoll",
+    version,
+    about = "Atoll • active read/write peers with placement-aware replication"
+)]
+struct Options {
+    /// Node directory for the server or local client.
+    #[arg(
+        long,
+        global = true,
+        env = "ATOLL_HOME",
+        default_value = "./cluster/node-1"
+    )]
+    home: PathBuf,
+    #[command(subcommand)]
+    command: Command,
+}
+#[derive(Clone, Copy, ValueEnum)]
+enum WriteMode {
+    Insert,
+    Upsert,
+    Update,
+    Delete,
+}
+#[derive(Subcommand)]
+enum Command {
+    /// Print an editable topology file. No credentials are included.
+    Example {
+        #[arg(long, default_value_t = 3)]
+        peers: u16,
+        #[arg(long, default_value_t = 7432)]
+        port: u16,
+    },
+    /// Bootstrap a new cluster in an empty directory.
+    Init {
+        #[arg(long, default_value = "./cluster")]
+        dir: PathBuf,
+        #[arg(long, default_value_t = 3, conflicts_with = "spec")]
+        peers: u16,
+        #[arg(long, default_value_t = 7432, conflicts_with = "spec")]
+        port: u16,
+        #[arg(long)]
+        spec: Option<PathBuf>,
+        #[arg(long, default_value = "127.0.0.1")]
+        bind: IpAddr,
+    },
+    /// Serve a previously provisioned node.
+    Serve,
+    /// Start a single-node service. Only bootstrap when the directory is empty.
+    Run {
+        #[arg(long, default_value = "./data")]
+        dir: PathBuf,
+        #[arg(long, default_value_t = 7432)]
+        port: u16,
+        #[arg(long, default_value = "127.0.0.1")]
+        bind: IpAddr,
+    },
+    /// Inspect the local peer, Raft groups and autoscaling signals.
+    Status,
+    /// List schemas and the groups visible at this peer.
+    Tables,
+    /// Execute one SQL statement. Read from standard input by default.
+    Sql {
+        sql: Option<String>,
+        #[arg(long, default_value = "[]")]
+        params: String,
+    },
+    /// Insert, upsert, update, or delete JSON rows. Read from stdin by default.
+    Write {
+        table: String,
+        rows: Option<String>,
+        #[arg(long, value_enum, default_value = "insert")]
+        mode: WriteMode,
+        #[arg(long)]
+        request_id: Option<Uuid>,
+    },
+    /// Fetch rows matching a JSON object of equality predicates.
+    Scan {
+        table: String,
+        #[arg(long, default_value = "{}")]
+        filter: String,
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+    },
+    /// Subscribe to live changes, optionally from a previous cursor.
+    Watch {
+        table: String,
+        #[arg(long)]
+        cursor: Option<String>,
+        #[arg(long, conflicts_with = "cursor")]
+        snapshot: bool,
+    },
+    /// Persist an applied checkpoint and compact each local group's log.
+    Checkpoint,
+    /// Request a leadership transfer to another voter.
+    Transfer {
+        #[arg(long)]
+        group: u64,
+        #[arg(long)]
+        to: u64,
+    },
+    /// Measure acknowledged writes over HTTPS into the kv table.
+    Bench(bench::Options),
+}
+fn input(value: Option<String>) -> Result<String> {
+    if let Some(text) = value {
+        return Ok(text);
+    }
+    let mut text = String::new();
+    io::stdin()
+        .take(atoll::schema::MAX_COMMAND as u64 + 1)
+        .read_to_string(&mut text)?;
+    ensure!(text.len() <= atoll::schema::MAX_COMMAND, "input too large");
+    Ok(text)
+}
+async fn signal() {
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("register SIGTERM");
+        tokio::select! {_=term.recv()=>{},_=tokio::signal::ctrl_c()=>{}}
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
+}
+fn client(home: &Path, admin: bool) -> Result<Client> {
+    let n = Node::load(home)?;
+    let credentials =
+        Credentials::load(home).context("CLI requires the client.toml for this peer")?;
+    Client::new(
+        &format!("https://{}", n.me().endpoint(n.me().api)),
+        if admin {
+            credentials.admin
+        } else {
+            credentials.writer
+        },
+        &fs::read(home.join("ca.pem"))?,
+    )
+}
+fn print(data: impl serde::Serialize) -> Result<()> {
+    println!("{}", serde_json::to_string_pretty(&data)?);
+    Ok(())
+}
+#[tokio::main(worker_threads = 4)]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_writer(io::stderr)
+        .json()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("atoll=info")),
+        )
+        .init();
+    let Options { home, command } = Options::parse();
+    match command {
+        Command::Example { peers, port } => println!(
+            "{}",
+            toml::to_string_pretty(&Topology::local(peers, port)?)?
+        ),
+        Command::Init {
+            dir,
+            peers,
+            port,
+            spec,
+            bind,
+        } => {
+            let top = if let Some(path) = spec {
+                Topology::load(&path)?
+            } else {
+                Topology::local(peers, port)?
+            };
+            let count = top.peers.len();
+            provision(&dir, top, bind)?;
+            println!(
+                "Provisioned {count} peer(s) in {}. Keep ca.key offline and distribute each node directory separately.",
+                dir.display()
+            );
+        }
+        Command::Run { dir, port, bind } => {
+            if !dir.try_exists()? || dir.read_dir()?.next().is_none() {
+                provision(&dir, Topology::local(1, port)?, bind)?;
+            }
+            let home = dir.join("node-1");
+            let node = Node::load(&home)?;
+            ensure!(
+                node.topology.peers.len() == 1,
+                "use serve with a provisioned multi-peer directory"
+            );
+            ensure!(
+                node.bind == bind && node.me().pg == port,
+                "bind address or SQL port changed since bootstrap"
+            );
+            service::serve(&home, signal()).await?;
+        }
+        Command::Serve => service::serve(&home, signal()).await?,
+        Command::Status => print(client(&home, false)?.status().await?)?,
+        Command::Tables => print(client(&home, false)?.tables().await?)?,
+        Command::Sql { sql, params } => print(
+            client(&home, false)?
+                .sql(&input(sql)?, &serde_json::from_str::<Vec<_>>(&params)?)
+                .await?,
+        )?,
+        Command::Write {
+            table,
+            rows,
+            mode,
+            request_id,
+        } => {
+            let value = serde_json::from_str::<Value>(&input(rows)?)?;
+            let rows = match value {
+                Value::Array(rows) => rows,
+                v => vec![v],
+            };
+            let mode = match mode {
+                WriteMode::Insert => Mode::Insert,
+                WriteMode::Upsert => Mode::Upsert,
+                WriteMode::Update => Mode::Update,
+                WriteMode::Delete => Mode::Delete,
+            };
+            print(
+                client(&home, false)?
+                    .write_with_id(&table, mode, &rows, request_id.unwrap_or_else(Uuid::new_v4))
+                    .await?,
+            )?;
+        }
+        Command::Scan {
+            table,
+            filter,
+            limit,
+        } => print(
+            client(&home, false)?
+                .scan::<Value>(&table, serde_json::from_str(&filter)?, limit)
+                .await?,
+        )?,
+        Command::Watch {
+            table,
+            cursor,
+            snapshot,
+        } => {
+            let mut changes = client(&home, false)?
+                .changes(&table, cursor.as_deref(), snapshot)
+                .await?;
+            while let Some(event) = changes.next().await {
+                println!("{}", serde_json::to_string(&event?)?);
+            }
+        }
+        Command::Checkpoint => print(client(&home, true)?.checkpoint().await?)?,
+        Command::Transfer { group, to } => print(client(&home, true)?.transfer(group, to).await?)?,
+        Command::Bench(options) => bench::run(&home, options).await?,
+    }
+    Ok(())
+}

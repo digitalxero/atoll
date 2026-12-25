@@ -1,0 +1,63 @@
+[package]
+name = "atoll"
+description = "Active read/write peers with placement-aware Raft replication"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish = false
+default-run = "atoll"
+
+[lints]
+workspace = true
+
+[dependencies]
+atoll-client = {path = "../../clients/rust"}
+anyhow.workspace = true
+async-stream = "0.3"
+async-trait = "0.1"
+axum = "0.8"
+base64 = "0.22"
+bytes.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std","clock"] }
+clap = { version = "4", features = ["derive","env"] }
+csv = "1"
+futures.workspace = true
+hex = "0.4"
+hyper-util = { version = "0.1", features = ["server-auto","tokio","service"] }
+opentelemetry = { version = "0.33", default-features = false, features = ["metrics","trace"] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["metrics","trace"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["http-proto","reqwest-blocking-client","trace","metrics"] }
+pgwire = { version = "0.44", default-features = false, features = ["server-api-aws-lc-rs","pg-type-chrono","pg-type-serde-json","pg-type-uuid","pg-type-rust-decimal"] }
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+protobuf = "2.28"
+raft = {version = "0.7", default-features = false, features = ["protobuf-codec"] }
+rcgen = { version = "0.14", default-features = false, features = ["zeroize", "aws_lc_rs", "pem"] }
+redb = "3.1"
+reqwest.workspace = true
+rust_decimal = {version = "1", features = ["db-postgres"] }
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+slog = "2"
+sqlparser = "0.59"
+subtle = "2"
+time = "0.3"
+tokio.workspace = true
+tokio-rustls = {version = "0.26", default-features = false, features = ["aws-lc-rs","tls12"]}
+tokio-stream = { version = "0.1", features = ["sync"] }
+toml = "1"
+tower = { version = "0.5", features = ["limit"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter","json"] }
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = {version = "1", features = ["time","fs"]}
+
+[dev-dependencies]
+tempfile = "3"
+tokio-postgres = {version = "0.7", features = ["with-serde_json-1", "with-uuid-1", "with-chrono-0_4"]}
+tokio-postgres-rustls = "0.14"

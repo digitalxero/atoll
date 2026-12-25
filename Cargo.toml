@@ -1,0 +1,36 @@
+[workspace]
+members = ["crates/atoll", "clients/rust"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0-preview.1"
+edition = "2024"
+rust-version = "1.93"
+license = "MIT"
+repository = "https://gitlab.com/digitalxero/atoll"
+authors = ["Dj Gilcrease <digitalxero@gmail.com>"]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+disallowed_types = "deny"
+
+[workspace.dependencies]
+anyhow = "1"
+bytes = { version = "1", features = ["serde"] }
+futures = "0.3"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "json", "stream", "query"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "io-util", "time"] }
+uuid = { version = "1", features = ["v4","serde"] }
+
+[profile.dev]
+debug = 1
+
+[profile.release]
+lto = "thin"
+codegen-units = 8
+strip = "debuginfo"
