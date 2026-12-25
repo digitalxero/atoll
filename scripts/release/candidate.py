@@ -35,6 +35,7 @@ SUITES = (
     "failover",
     "recovery",
     "pipeline",
+    "fanout",
     "credentials",
     "identity",
     "observability",

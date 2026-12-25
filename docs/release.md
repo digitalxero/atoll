@@ -30,7 +30,7 @@ The plan uses svu 3.4.1 and chglog 0.7.4 with full history. The first preview is
 ## What CI checks
 
 1. Rust format, Clippy and workspace tests run separately from the static candidate build. CI verifies the console bundle against its sources, builds the guides and exercises both browser interfaces.
-2. The candidate comes from a clean Git archive with a pinned compiler image, locked dependencies and a musl target. Driver checks and the three-peer crash benchmark run against that executable. Each of the four SDK packages must work in a fresh consumer project.
+2. The candidate comes from a clean Git archive with a pinned compiler image, locked dependencies and a musl target. Driver checks and the three-peer crash benchmark run against that executable. Five concurrent writers drive 16 subscriptions with filtered delivery, retries on another peer and replay after a crash. Each of the four SDK packages must work in a fresh consumer project.
 3. Gitleaks scans source and Git history. Trivy, gosec and govulncheck supply security findings. The gate fails for high or critical findings. Inventory artifacts include SPDX and CycloneDX. No scanner provides proof of vulnerability absence.
 4. nFPM 2.49.2 builds each unsigned package twice and compares bytes. The native revision `0.preview.1` sorts below a future revision `1`. The scratch image runs as `10001:10001`. The image builder checks the layer, executable digest and configuration.
 5. Rehearsal uses disposable keys and a local registry. It verifies DEB origin signatures, RPM signatures, signed APT and DNF metadata, OCI digest signing and retries. Debian 12 and Rocky 9 jobs install both individual packages and signed repositories, write and reopen data, take a backup and verify preservation after removal.
@@ -45,3 +45,21 @@ Only an explicit web or API pipeline on protected `main` with `ATOLL_RELEASE` eq
 The preview channel has its own APT and DNF location. There is no stable channel or floating latest image tag. Pages deploys the tested site after successful release. Verify [anonymous downloads, signatures and installation](./install.md) again after publication. If interrupted, retry the original job against the same commit and artifacts. A conflicting tag, digest or file requires investigation.
 
 For later documentation and measured results, run a protected main pipeline with only `ATOLL_SITE_RELEASE` set to the existing preview tag. The site check requires a matching version and verifies that the tag is an ancestor. This does not run the release job.
+
+## Check public downloads
+
+From a trusted checkout with the release tag and public keys, install curl, GnuPG and gpgv. Confirm the key fingerprint in the [installation guide](./install.md). Use an empty destination path.
+
+```sh
+git fetch --tags origin
+task release:verify -- v0.1.0-preview.1 --output .dev/download
+```
+
+The verifier uses anonymous HTTPS requests. It checks the release commit, detached signature, complete set of linked assets, individual checksums, toolchain, client and test reports, recovery data and unpacked executable. It places the verified server under `.dev/download/candidate/atoll`. Verify the registry image separately using Cosign as shown in the installation guide.
+
+To exercise the four installed packages, use the matching clean release checkout with development tools installed. Run
+
+```sh
+python3 scripts/release/sdks.py --base .dev/download \
+  --downloaded .dev/download/packages python go rust typescript
+```

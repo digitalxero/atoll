@@ -94,6 +94,7 @@ tasks:
       - '"{{.QA}}" tests/failover.py'
       - '"{{.QA}}" tests/recovery.py'
       - '"{{.QA}}" tests/pipeline.py'
+      - '"{{.QA}}" tests/fanout.py'
       - '"{{.QA}}" tests/credentials.py'
       - '"{{.QA}}" tests/identity.py'
       - '"{{.QA}}" tests/observability.py'
@@ -134,6 +135,11 @@ tasks:
     desc: Prepare preview notes and validate the version without publishing
     cmds:
       - python3 scripts/release/publish.py prepare
+
+  release:verify:
+    desc: Check the public preview against the local tag and release keys
+    cmds:
+      - python3 scripts/release/verify_release.py {{.CLI_ARGS}}
 
   release:containers:
     desc: Verify a compiled OCI candidate with rootless Podman including three isolated peers
