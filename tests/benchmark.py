@@ -49,12 +49,12 @@ def compare_data(cluster, report):
     expected = {}
     for group, entries in per_group.items():
         n, digest = hex_digest(entries, size, report["mode"] == "insert")
-        expected[group] = dict(
-            rows=n,
-            sha256=digest,
-            revision=sum(count for _, count in entries)
+        expected[group] = {
+            "rows": n,
+            "sha256": digest,
+            "revision": sum(count for _, count in entries)
             * report["transactions_per_request"],
-        )
+        }
     # An unused shard still needs to be empty. All other keys, values, row
     # counts and logical revisions are derived independently of the server.
     for peer in cluster.ids:
@@ -69,7 +69,8 @@ def compare_data(cluster, report):
             assert group not in seen
             seen.add(group)
             reference = expected.get(
-                group, dict(rows=0, sha256=hex_digest([], size, False)[1], revision=0)
+                group,
+                {"rows": 0, "sha256": hex_digest([], size, False)[1], "revision": 0},
             )
             assert actual == reference, (peer, group, actual, reference)
         assert expected.keys() <= seen
@@ -80,7 +81,7 @@ def run(args):
     def customize(spec):
         return spec.replace("shards = 3", f"shards = {args.shards}")
 
-    with Cluster(customize=customize) as cluster:
+    with Cluster(customize=customize, server_defaults=args.server_defaults) as cluster:
         clients = [
             "--home",
             cluster.home(1),
@@ -102,14 +103,19 @@ def run(args):
         ]
         if args.insert:
             options += ["--insert"]
-        proc = subprocess.run(
-            [str(BINARY), *map(str, clients + options)],
-            stdout=subprocess.PIPE,
-            text=True,
-            timeout=args.seconds + 120,
-            check=True,
-        )
+        try:
+            proc = subprocess.run(
+                [str(BINARY), *map(str, clients + options)],
+                stdout=subprocess.PIPE,
+                text=True,
+                timeout=args.seconds + 120,
+                check=True,
+            )
+        except subprocess.SubprocessError:
+            cluster.failure_summary()
+            raise
         report = json.loads(proc.stdout)
+        report["timing"] = cluster.timing()
         report["sha256"] = hashlib.file_digest(BINARY.open("rb"), "sha256").hexdigest()
         report["hardware"] = {
             "os": platform.system(),
@@ -159,6 +165,11 @@ def run(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--server-defaults",
+        action="store_true",
+        help="Keep the generated node timing settings",
+    )
     parser.add_argument("--workers", type=int, default=12)
     parser.add_argument("--batch", type=int, default=1024, help="rows per transaction")
     parser.add_argument(

@@ -1,6 +1,7 @@
 """Concurrent inserts must preserve key, schema and transaction dependencies."""
 
 from concurrent.futures import ThreadPoolExecutor
+from uuid import uuid4
 
 import psycopg
 from cluster import Cluster
@@ -110,6 +111,91 @@ def writer(db, worker):
             )
 
 
+def restricted_inserts(db):
+    """Check uniqueness through both eligible peers while the third must see nothing."""
+    count = 96
+    marker = uuid4().hex
+    insert = "INSERT INTO orders(customer_id,id,status) VALUES ('x',%s,%s) RETURNING id,status"
+
+    def compete(worker):
+        peer = 2 + worker % 2
+        value = f"{marker}-{worker}"
+        wins = []
+        with connect(db, peer) as con:
+            # Approach the same keys from opposite ends, mixing extended and
+            # prepared statements. Only the primary-key error is acceptable.
+            for n in range(count):
+                key = n if peer == 2 else count - n - 1
+                try:
+                    row = con.execute(
+                        insert, (key, value), prepare=(worker + n) % 2 == 0
+                    ).fetchone()
+                except psycopg.errors.UniqueViolation:
+                    continue
+                assert row == (key, value)
+                wins.append(row)
+        return wins
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        winners = [row for result in pool.map(compete, range(6)) for row in result]
+    assert len(winners) == count and set(dict(winners)) == set(range(count))
+
+    def verify():
+        for peer in db.ids:
+            expected = {} if peer == 1 else dict(winners)
+            with connect(db, peer) as con:
+                rows = con.execute(
+                    "SELECT id,status FROM orders WHERE customer_id=%s",
+                    ("x",),
+                    prepare=True,
+                ).fetchall()
+                assert len(rows) == len(expected) and dict(rows) == expected
+                with con.cursor().copy("COPY orders TO STDOUT") as stream:
+                    exported = b"".join(stream)
+                assert exported.count(marker.encode()) == len(expected)
+                if peer == 1:
+                    # Existing and absent keys must fail identically there.
+                    for key in (1, count + 1):
+                        try:
+                            con.execute(insert, (key, "denied"), prepare=True)
+                        except psycopg.errors.InsufficientPrivilege:
+                            continue
+                        raise AssertionError("excluded peer accepted a restricted row")
+            rows = db.request(
+                peer,
+                "/v1/scan",
+                {"table": "orders", "filter": {"customer_id": "x"}, "limit": 1024},
+            )["rows"]
+            assert len(rows) == len(expected)
+            assert {int(row["id"]): row["status"] for row in rows} == expected
+            db.request(peer, "/v1/admin/checkpoint", {})
+            backup = db.request(peer, "/v1/admin/backup", {})
+            directory = db.home(peer) / "backups" / backup["backup"]
+            assert (directory / "manifest.json").is_file()
+            restricted = directory / "group-2.atoll"
+            if peer == 1:
+                assert not restricted.exists()
+            else:
+                assert marker.encode() in restricted.read_bytes()
+        assert not (db.home(1) / "group-2.redb").exists()
+        assert all(
+            marker.encode() not in f.read_bytes()
+            for f in db.home(1).rglob("*")
+            if f.is_file()
+        )
+
+    verify()
+    for peer in db.ids:
+        db.stop(peer, kill=True)
+    db.start_all()
+    verify()
+    db.stop_all()
+    assert all(marker.encode() not in f.read_bytes() for f in db.root.glob("*.log"))
+    print(
+        f"PASS {count} unique restricted orders from {count * 6} attempts, placement before and after SIGKILL"
+    )
+
+
 def run():
     with Cluster() as db:
         with connect(db, 1) as a, connect(db, 2) as b:
@@ -129,6 +215,8 @@ def run():
         print(
             "PASS six concurrent SQL writers on three peers, 360 inserts without retries"
         )
+    with Cluster() as db:
+        restricted_inserts(db)
 
 
 if __name__ == "__main__":

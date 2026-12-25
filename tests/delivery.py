@@ -63,7 +63,7 @@ def buckets(db):
 
 def measure(args):
     path = consumer(args.client)
-    with Cluster(3) as db:
+    with Cluster(3, server_defaults=args.server_defaults) as db:
         peers = [
             {
                 "url": f"https://127.0.0.1:{db.port + (i - 1) * 100 + 11}",
@@ -80,14 +80,18 @@ def measure(args):
             "depth": args.depth,
             "seconds": args.seconds,
         }
-        raw = subprocess.run(
-            [path],
-            input=json.dumps(setup),
-            text=True,
-            stdout=subprocess.PIPE,
-            timeout=args.seconds + 90,
-            check=True,
-        )
+        try:
+            raw = subprocess.run(
+                [path],
+                input=json.dumps(setup),
+                text=True,
+                stdout=subprocess.PIPE,
+                timeout=args.seconds + 90,
+                check=True,
+            )
+        except subprocess.SubprocessError:
+            db.failure_summary()
+            raise
         result = json.loads(raw.stdout)
         assert result["commits"] == result["requests"] * args.depth
         assert result["verified_events"] == result["commits"] * 3
@@ -95,6 +99,7 @@ def measure(args):
         result.update(
             sha256=digest(BINARY),
             crate_sha256=digest(args.client),
+            timing=db.timing(),
             environment="three local processes, loopback TLS, synchronous persistence",
         )
         for i in db.ids:
@@ -109,6 +114,11 @@ def measure(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--server-defaults",
+        action="store_true",
+        help="Keep the generated node timing settings",
+    )
     parser.add_argument(
         "--client",
         required=True,

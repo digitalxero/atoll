@@ -60,7 +60,7 @@ def cli(*args, check=True):
 
 
 class Cluster:
-    def __init__(self, count=3, *, env=None, customize=None):
+    def __init__(self, count=3, *, env=None, customize=None, server_defaults=False):
         self.count = count
         self.env = env or {}
         self._temp = tempfile.TemporaryDirectory(prefix="atoll-test-")
@@ -73,6 +73,9 @@ class Cluster:
         path = self.root / "spec.toml"
         path.write_text(customize(spec) if customize else spec)
         cli("init", "--spec", path, "--dir", self.data)
+        if server_defaults:
+            return
+        # Exercise election and availability paths quickly in integration tests.
         for i in self.ids:
             config = self.home(i) / "node.toml"
             config.write_text(
@@ -80,6 +83,41 @@ class Cluster:
                 .replace("request_timeout_ms = 10000", "request_timeout_ms = 2500")
                 .replace("tick_ms = 100", "tick_ms = 40")
             )
+
+    def timing(self):
+        node = tomllib.loads((self.home(1) / "node.toml").read_text())
+        return {key: node[key] for key in ("request_timeout_ms", "tick_ms")}
+
+    def failure_summary(self):
+        """Only print timing and consensus counters. Never print the client configuration."""
+        print("Cluster timing", self.timing(), flush=True)
+        for peer in self.ids:
+            try:
+                status = self.request(peer, "/v1/status", timeout=2)
+                fields = (
+                    "id",
+                    "leader",
+                    "term",
+                    "elections",
+                    "pending",
+                    "applied",
+                    "committed",
+                )
+                print(
+                    f"Peer {peer}",
+                    [{k: group[k] for k in fields} for group in status["groups"]],
+                    flush=True,
+                )
+            except (
+                OSError,
+                ValueError,
+                KeyError,
+                AssertionError,
+                http.client.HTTPException,
+            ) as err:
+                print(
+                    f"Peer {peer} status unavailable ({type(err).__name__})", flush=True
+                )
 
     def home(self, i):
         return self.data / f"node-{i}"
@@ -161,7 +199,7 @@ class Cluster:
         for i in list(self.processes):
             try:
                 self.stop(i)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - stop every child before re-raising
                 errors.append(exc)
         if errors:
             raise errors[0]
