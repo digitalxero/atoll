@@ -1,5 +1,6 @@
 """Fail closed on missing, duplicate or unexpected public assets."""
 
+import gzip
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +13,17 @@ import verify_release
 
 class DownloadTests(unittest.TestCase):
     version = "0.1.0-preview.1"
+
+    def test_sdk_archives_are_single_complete_gzip_streams(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "client.crate"
+            packed = gzip.compress(b"client package")
+            path.write_bytes(packed)
+            sdks.verify_archive(path)
+            for altered in [packed[:-3], packed + b"stale", packed * 2, b"", b"invalid"]:
+                path.write_bytes(altered)
+                with self.assertRaises(ValueError):
+                    sdks.verify_archive(path)
 
     def test_manifest_requires_an_exact_set_of_unique_names(self):
         files = [

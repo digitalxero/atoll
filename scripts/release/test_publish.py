@@ -1,5 +1,6 @@
 """Exercise real release tools in a private Git repository, with no network writes."""
 
+import gzip
 import io
 import json
 import os
@@ -138,7 +139,7 @@ class Planning(unittest.TestCase):
             for sdk, name in sdks.names(meta["version"]).items():
                 folder = root / "sdks" / sdk
                 folder.mkdir(parents=True)
-                (folder / name).write_text(sdk)
+                (folder / name).write_bytes(gzip.compress(sdk.encode()))
                 candidate.dump(
                     folder / "checks.json",
                     dict(

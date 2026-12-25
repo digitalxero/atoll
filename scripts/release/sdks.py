@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import zlib
 from pathlib import Path
 
 import candidate
@@ -30,7 +31,24 @@ def names(version):
     }
 
 
+def verify_archive(artifact):
+    # Tar readers can stop after the last member and silently accept a
+    # tail from a previous build. Require one complete, bounded gzip member.
+    decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    total = 0
+    with artifact.open("rb") as source:
+        while data := source.read(65536):
+            try:
+                total += len(decoder.decompress(data, 128 * 1024**2 + 1 - total))
+            except zlib.error as error:
+                raise ValueError("invalid gzip stream in " + artifact.name) from error
+            require(total <= 128 * 1024**2, "oversized SDK archive")
+            require(not decoder.unused_data, "trailing bytes after SDK archive")
+    require(decoder.eof, "truncated SDK archive")
+
+
 def unpack(artifact, workspace):
+    verify_archive(artifact)
     with tarfile.open(artifact) as archive:
         candidate.unpack_source(archive, workspace)
 
@@ -101,6 +119,7 @@ def check(base, sdk, meta, work, artifact, *, build):
     elif sdk == "typescript":
         if build:
             run("npm", "pack", "--pack-destination", artifact.parent, cwd=src)
+        verify_archive(artifact)
         (work / "package.json").write_text(
             '{"name":"consumer","type":"module","private":true}'
         )
@@ -131,18 +150,28 @@ def check(base, sdk, meta, work, artifact, *, build):
         target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
         env["CARGO_TARGET_DIR"] = str(target)
         if build:
-            run(
-                "cargo",
-                "package",
-                "--locked",
-                "--no-verify",
-                "-p",
-                "atoll-client",
-                cwd=ROOT,
-            )
-            shutil.copyfile(target / "package" / artifact.name, artifact)
+            # Cargo 1.93 can retain the tail of a longer previous crate
+            # under package/tmp-crate when rebuilding a preview in place.
+            with tempfile.TemporaryDirectory() as pristine:
+                run(
+                    "cargo",
+                    "package",
+                    "--locked",
+                    "--no-verify",
+                    "--target-dir",
+                    pristine,
+                    "-p",
+                    "atoll-client",
+                    cwd=ROOT,
+                )
+                shutil.copyfile(Path(pristine) / "package" / artifact.name, artifact)
         unpack(artifact, work)
         crate = artifact.stem
+        git = json.loads((work / crate / ".cargo_vcs_info.json").read_text())["git"]
+        require(
+            git.get("sha1") == meta["commit"] and not git.get("dirty"),
+            "wrong crate revision",
+        )
         shutil.copyfile(work / crate / "Cargo.lock", work / "Cargo.lock")
         (work / "src").mkdir()
         shutil.copyfile(ROOT / "tests/consumer.rs", work / "src/main.rs")
@@ -186,6 +215,8 @@ def copy_verified(base, destination, meta):
             proof == dict(subject=meta, name=name, sha256=checksum),
             f"unqualified {sdk} package",
         )
+        if sdk != "python":
+            verify_archive(folder / name)
         shutil.copyfile(folder / name, destination / name)
         evidence[name] = checksum
     dump(destination / "clients.json", dict(subject=meta, clients=evidence))
