@@ -20,6 +20,10 @@ const context = await browser.newContext({
   viewport: { width: 1380, height: 940 },
   reducedMotion: 'reduce',
 })
+// Live UI checks must not generate real analytics traffic. Tracking behavior
+// is covered separately by verifyAnalytics with intercepted requests.
+if (process.env.ATOLL_PAGES)
+  await context.addInitScript(() => Object.defineProperty(navigator, 'doNotTrack', { value: '1' }))
 await context.addInitScript({ path: createRequire(import.meta.url).resolve('axe-core/axe.min.js') })
 if (!process.env.ATOLL_PAGES)
   await context.route('**/*', async (route) => {
