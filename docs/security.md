@@ -36,7 +36,7 @@ The Atoll Rust crates forbid unsafe code. External dependencies and the static e
 
 ## Website analytics
 
-Analytics is **disabled by default**. When configured, the public website and its guides use hosted [GoatCounter](https://www.goatcounter.com/) for pageviews, campaign labels and repository, docs, demo and Discord link clicks. The database, embedded Reef console and interactive console demo contain no analytics. Website navigation and local assets continue to work when analytics is blocked or offline.
+The public website and its guides use the shared Digitalxero [GoatCounter](https://digitalxero.goatcounter.com/) account for cookieless pageviews, campaign labels and repository, docs, demo and Discord link clicks. Analytics can be disabled by clearing the account code as described below. The database, embedded Reef console and interactive console demo contain no analytics. Website navigation and local assets continue to work when analytics is blocked or offline.
 
 The first-party script uses no cookies, visitor identifiers, fingerprinting APIs or persistent visitor storage. It honors Do Not Track and Global Privacy Control and sends only from `https://atoll.digitalxero.dev`. Preview hosts, local development, file URLs and framed pages send nothing. There is no consent banner. The page keeps its outgoing `no-referrer` policy. Only an incoming HTTP(S) referrer's **origin** is sent explicitly, so Hacker News, Reddit and Lobsters can be measured without their paths, query strings or fragments. GoatCounter still receives the network information inherent to an HTTPS request, including IP address and browser headers; see its [privacy policy](https://www.goatcounter.com/privacy).
 
@@ -48,7 +48,7 @@ Newsletters often provide no referrer. Use links such as `https://atoll.digitalx
 
 ### Maintainer setup
 
-After creating the one shared GoatCounter account for all four Digitalxero product websites, make exactly one configuration edit: set `accountCode` in `web/site/analytics.json` from `""` to the account's public code. For example, **only if that is the account you created**, use `"digitalxero"`. No API token is needed. Do not create a separate GoatCounter site/endpoint for each product.
+The shared account's public code, `"digitalxero"`, is configured in `web/site/analytics.json`. Set `accountCode` to `""` in that one file to disable analytics, or restore `"digitalxero"` to enable it again. No API token is needed. Use the same account code for all four Digitalxero product websites rather than creating separate site endpoints.
 
 Run `npm --prefix web run site` through the usual reviewed site workflow. The build generates the endpoint `https://<accountCode>.goatcounter.com/count`, adds a first-party external script and footer privacy note to every public page and guide, and permits only that exact endpoint in `connect-src`. `script-src 'self'`, `img-src 'self'` and the demo CSP stay unchanged. An empty code removes the script, notice and CSP allowance again. Invalid codes fail the build before replacing its output. This configuration change does not itself deploy anything; keep the existing protected Pages publishing process.
 
