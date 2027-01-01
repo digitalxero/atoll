@@ -4,6 +4,7 @@ import { access, readdir, mkdir, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
+import { verifyAnalytics } from './analytics.mjs'
 
 const draft = process.argv.includes('--draft')
 const engine = process.env.ENGINE || 'chromium'
@@ -231,6 +232,7 @@ try {
   await page.locator('main .hero').waitFor()
   await writeFile(join(output, engine + '-site-audits.json'), JSON.stringify(issues, null, 2))
   assert.deepEqual(issues, [])
+  await verifyAnalytics(browser)
   console.log(
     engine +
       ' passed placement, four clients, mobile navigation, demo write, stream resume, SQL and backup, ' +

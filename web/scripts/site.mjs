@@ -25,6 +25,14 @@ const read = (path) => readFile(path, 'utf8')
 const write = (path, data) => writeFile(out + path, data)
 const copy = (src, path) => copyFile(src, out + path)
 const source = 'https://gitlab.com/digitalxero/atoll'
+// Public account code only. Empty keeps the original offline/no-network policy.
+const { accountCode } = JSON.parse(await read('site/analytics.json'))
+if (
+  typeof accountCode !== 'string' ||
+  (accountCode !== '' && !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(accountCode))
+)
+  throw new Error('Invalid GoatCounter accountCode: use an empty string or a lowercase DNS label')
+const analyticsEndpoint = accountCode ? `https://${accountCode}.goatcounter.com/count` : ''
 // Guides and measured results can be updated after publishing the server.
 const guideRef = /^[a-f0-9]{40}$/.test(process.env.CI_COMMIT_SHA ?? '') ? process.env.CI_COMMIT_SHA : 'main'
 const tag = 'v' + (await read('../Cargo.toml')).match(/^version = "(.*?)"/m)[1]
@@ -97,17 +105,22 @@ with db.changes("orders", snapshot=True) as feed:
 }
 const logo = (path) =>
   `<a class="logo" href="${path}index.html" aria-label="Atoll home"><img alt="Atoll" width="185" height="66" src="${path}logo.svg" /></a>`
-function elements(path) {
+function elements(path, analyticsPath) {
   const home = path === './' ? '' : path + 'index.html'
   const meta = `<meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta name="theme-color" content="#fffae9" />
     <meta name="referrer" content="no-referrer" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; script-src 'self'; style-src 'self'; font-src data:; img-src 'self'; base-uri 'none'; form-action 'none'" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src ${analyticsEndpoint || "'none'"}; script-src 'self'; style-src 'self'; font-src data:; img-src 'self'; base-uri 'none'; form-action 'none'" />
     <link rel="icon" href="${path}mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="${path}fonts.css">
     <link rel="stylesheet" href="${path}site.css">
-    <script src="${path}site.js" defer></script>`
+    <script src="${path}site.js" defer></script>${
+      analyticsEndpoint
+        ? `
+    <script src="${path}analytics.js" data-analytics-path="${analyticsPath}" defer></script>`
+        : ''
+    }`
   const header = `<a class="skip" href="#main">Skip to content</a>
    <header class="header wrap">
    ${logo(path)}
@@ -126,7 +139,7 @@ function elements(path) {
      <a href="${path}docs/security.html">Security</a><a href="${source}/-/tree/${tag}/design">Brand</a>
      <a href="${source}/-/releases/${tag}">Release notes</a>
      <a href="${path}licenses.txt">Licenses</a>
-   </nav><small>MIT · ${tag}</small></div></footer>`
+   </nav><small>MIT · ${tag}</small></div>${analyticsEndpoint ? `<p class="wrap analytics-privacy">This public website uses cookieless GoatCounter analytics for pageviews, campaign labels and link clicks. No cookies or visitor storage. Do Not Track and Global Privacy Control are honored. <a href="${path}docs/security.html#website-analytics">Website privacy</a></p>` : ''}</footer>`
   return { META: meta, HEADER: header, FOOTER: footer }
 }
 
@@ -162,6 +175,14 @@ for (const [entry, file] of [
   ['site/sandbox.tsx', 'demo/sandbox.js'],
 ])
   await build({ ...bundle, entryPoints: [entry], outfile: out + file, format: 'iife' })
+if (analyticsEndpoint)
+  await build({
+    ...bundle,
+    entryPoints: ['site/analytics.ts'],
+    outfile: out + 'analytics.js',
+    format: 'iife',
+    define: { GOATCOUNTER_ENDPOINT: JSON.stringify(analyticsEndpoint) },
+  })
 const svg = await build({
   ...bundle,
   entryPoints: ['src/Postcard.tsx'],
@@ -178,7 +199,7 @@ const cards = [
   ['Tokyo', 'azure', 'Azure', 'japaneast'],
 ]
 const blocks = {
-  ...elements('./'),
+  ...elements('./', '/atoll/'),
   SOURCE: source,
   TAG: tag,
   UP: icon(ArrowUpRight, 17),
@@ -217,7 +238,6 @@ const home = (await read('site/index.html')).replace(/\{\{([A-Z]+)\}\}/g, (_m, k
   return blocks[k]
 })
 await write('index.html', home)
-const { META, HEADER, FOOTER } = elements('../')
 const md = new MarkdownIt({ html: false })
 const linkOpen = md.renderer.rules.link_open
 md.renderer.rules.link_open = (tokens, i, opts, env, self) => {
@@ -254,6 +274,7 @@ for (const [i, [id, title]] of links.entries()) {
     throw new Error('Missing guide ' + id)
   }
   const text = await read('../docs/' + id + '.md')
+  const { META, HEADER, FOOTER } = elements('../', '/atoll/docs/' + id + '.html')
   const html = id === 'performance' ? await measurements(text, md, guideRef) : md.render(text)
   const next = links[(i + 1) % links.length]
   const nav = links
