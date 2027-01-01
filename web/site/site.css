@@ -602,6 +602,10 @@ svg {
   max-width: 34ch;
   font-size: 17px;
 }
+.analytics-privacy {
+  padding-bottom: 24px;
+  font-size: 13px;
+}
 footer {
   border-top: var(--line);
   background: #ffe7c9;

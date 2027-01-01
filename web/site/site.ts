@@ -1,4 +1,5 @@
-// Public GitLab Pages build. No analytics, external requests or user storage.
+// Public GitLab Pages UI. Optional cookieless analytics lives in analytics.ts;
+// it is built separately and only included when an account is configured.
 const one = <T extends HTMLElement = HTMLElement>(selector: string) => document.querySelector<T>(selector)
 const all = <T extends HTMLElement = HTMLElement>(selector: string) =>
   Array.from(document.querySelectorAll<T>(selector))
